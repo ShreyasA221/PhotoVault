@@ -167,15 +167,24 @@ def list_albums(conn: sqlite3.Connection, *, kind: str | None = None, query: str
             ORDER BY COUNT(i.id) DESC, t.name COLLATE NOCASE""",
         args,
     ).fetchall()
+    # Three newest photos per tag as the cover, in one query (one per tag froze the UI on big libraries).
+    ids = [r[0] for r in rows]
+    covers: dict[int, list[int]] = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        for tag_id, item_id in conn.execute(
+            f"""SELECT tag_id, id FROM (
+                    SELECT it.tag_id, i.id, ROW_NUMBER() OVER (
+                        PARTITION BY it.tag_id ORDER BY i.taken_at IS NULL, i.taken_at DESC, i.id DESC) AS n
+                    FROM item_tags it JOIN items i ON i.id = it.item_id
+                    WHERE it.tag_id IN ({','.join('?' * len(chunk))}) AND {_VISIBLE} AND i.kind <> 'video')
+                WHERE n <= 3 ORDER BY tag_id, n""",
+            chunk,
+        ):
+            covers.setdefault(tag_id, []).append(item_id)
     albums = []
     for tag_id, name, tkind, count, first, last in rows:
-        covers = tuple(r[0] for r in conn.execute(
-            f"""SELECT i.id FROM items i JOIN item_tags it ON it.item_id = i.id
-                WHERE it.tag_id = ? AND {_VISIBLE} AND i.kind <> 'video'
-                ORDER BY i.taken_at IS NULL, i.taken_at DESC LIMIT 3""",
-            (tag_id,),
-        ))
-        albums.append(Album(tag_id, name, tkind, count, format_span(first, last), covers))
+        albums.append(Album(tag_id, name, tkind, count, format_span(first, last), tuple(covers.get(tag_id, ()))))
     return albums
 
 

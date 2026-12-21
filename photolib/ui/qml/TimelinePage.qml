@@ -7,6 +7,8 @@ Item {
     id: page
     property string heading: "Timeline"
     property bool smartAlbumHint: false
+    property string backLabel: ""  // inside an album: "Albums" / "People" / "Places"
+    signal back()
     signal open(int index)
     signal addTags()
     signal addToAlbum()
@@ -52,8 +54,19 @@ Item {
                 anchors.rightMargin: 24
                 spacing: 12
 
+                FlatButton {
+                    objectName: "backButton"
+                    visible: page.backLabel !== ""
+                    iconPath: Icons.back
+                    text: page.backLabel
+                    tip: "Back to " + page.backLabel
+                    onClicked: page.back()
+                }
+
                 Label {
                     Layout.rightMargin: 8
+                    Layout.maximumWidth: 260
+                    elide: Text.ElideRight
                     text: page.heading
                     font.pixelSize: 20
                     font.weight: Font.DemiBold
@@ -152,7 +165,7 @@ Item {
 
                 FlatButton {
                     id: saveButton
-                    visible: library.isSearch && library.activeSavedSearch < 0
+                    visible: library.isSearch && library.activeSavedSearch < 0 && page.backLabel === ""
                     variant: "accent"
                     text: "Save as smart album"
                     onClicked: savePopup.open()
@@ -211,6 +224,47 @@ Item {
             }
         }
 
+        // ---------------------------------------------------------- selection / folding row
+        Item {
+            Layout.fillWidth: true
+            implicitHeight: 44
+            visible: library.count > 0
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 24
+                anchors.rightMargin: 24
+                spacing: 8
+                FlatButton {
+                    objectName: "selectAllButton"
+                    variant: "plain"
+                    iconPath: Icons.selectAll
+                    text: library.selectedCount > 0 && library.selectedCount === library.count ? "Select none" : "Select all"
+                    tip: "Select every photo and video shown (Ctrl+A); Esc clears"
+                    enabled: library.count > 0
+                    onClicked: library.selectedCount > 0 && library.selectedCount === library.count
+                               ? library.clearSelection() : library.selectAll()
+                }
+
+                FlatButton {
+                    objectName: "collapseAllButton"
+                    visible: library.hasMonths
+                    variant: "plain"
+                    iconPath: library.allCollapsed ? Icons.expand : Icons.collapse
+                    text: library.allCollapsed ? "Expand all" : "Collapse all"
+                    tip: "Fold every month to its heading, or open them all. Click a month's heading to fold just that one."
+                    onClicked: library.setAllCollapsed(!library.allCollapsed)
+                }
+
+                Item { Layout.fillWidth: true }
+                Label {
+                    visible: library.selectedCount > 0
+                    text: library.selectedCount + " of " + library.count + " selected · Esc clears"
+                    font.pixelSize: 12
+                    color: Theme.textDim
+                }
+            }
+        }
+
         // ---------------------------------------------------------- grid + year scrubber
         RowLayout {
             Layout.fillWidth: true
@@ -237,7 +291,7 @@ Item {
                     Keys.onPressed: (event) => {
                         if (event.key === Qt.Key_Escape && library.selectedCount > 0) { library.clearSelection(); event.accepted = true }
                     }
-                    ScrollBar.vertical: ScrollBar { }
+                    ScrollBar.vertical: gridBar
 
                     readonly property real tileSize: (width - (library.columns - 1) * Theme.tileGap) / library.columns
                     onWidthChanged: library.columns = Math.max(1, Math.floor((width + Theme.tileGap) / (Theme.tileMin + Theme.tileGap)))
@@ -251,43 +305,81 @@ Item {
 
                     delegate: Item {
                         id: row
+                        required property int index
                         required property string rowType
                         required property string title
                         required property string meta
                         required property var tiles
+                        required property bool collapsed
                         width: ListView.view ? ListView.view.width : 0
                         height: rowType === "header" ? 52 : grid.tileSize + Theme.tileGap
 
-                        RowLayout {
+                        // Month heading: click to fold / unfold the month
+                        AbstractButton {
+                            id: header
+                            objectName: "monthHeader"
                             visible: row.rowType === "header"
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
-                            anchors.bottomMargin: 12
-                            spacing: 12
-                            Label {
-                                text: row.title
-                                font.pixelSize: 16
-                                font.weight: Font.DemiBold
-                                Accessible.role: Accessible.Heading
+                            height: 40
+                            hoverEnabled: true
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: row.title + (row.collapsed ? ", folded" : "")
+                            onClicked: library.toggleMonth(row.index)
+                            background: Rectangle {
+                                radius: 6
+                                color: header.hovered ? "#262626" : "transparent"
+                                border.width: header.visualFocus ? 2 : 0
+                                border.color: Theme.accent
                             }
-                            Label {
-                                Layout.fillWidth: true
-                                text: row.meta
-                                font.pixelSize: 12
-                                color: Theme.textDim
-                                elide: Text.ElideRight
+                            contentItem: RowLayout {
+                                spacing: 10
+                                Icon {
+                                    Layout.leftMargin: 4
+                                    path: row.collapsed ? Icons.chevronRight : Icons.chevronDown
+                                    size: 16
+                                    color: header.hovered ? Theme.text : Theme.textDim
+                                    strokeWidth: 2
+                                }
+                                Label {
+                                    text: row.title
+                                    font.pixelSize: 16
+                                    font.weight: Font.DemiBold
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: row.meta
+                                    font.pixelSize: 12
+                                    color: Theme.textDim
+                                    elide: Text.ElideRight
+                                }
+                                FlatButton {
+                                    id: selectMonth
+                                    readonly property bool all: {
+                                        library.selectedCount  // re-evaluate when the selection changes
+                                        return row.rowType === "header" && library.monthSelected(row.index)
+                                    }
+                                    visible: header.hovered || all
+                                    implicitHeight: 28
+                                    text: all ? "Unselect month" : "Select month"
+                                    tip: "Select every item in " + row.title
+                                    onClicked: library.selectMonth(row.index)
+                                }
                             }
                         }
 
                         Row {
                             visible: row.rowType === "tiles"
                             spacing: Theme.tileGap
+                            // A count, not the tiles array: when a row's data changes (selection,
+                            // print badge) the tiles update in place instead of being rebuilt, so
+                            // their thumbnails stay on screen.
                             Repeater {
-                                model: row.tiles
+                                model: row.tiles.length
                                 delegate: Tile {
-                                    required property var modelData
-                                    tile: modelData
+                                    required property int index
+                                    tile: row.tiles[index] || ({})
                                     size: grid.tileSize
                                     onOpen: (index) => page.open(index)
                                     onToggle: (index) => library.toggleSelected(index)
@@ -310,6 +402,37 @@ Item {
                         wrapMode: Text.WordWrap
                         width: Math.min(parent.width - 48, 520)
                         horizontalAlignment: Text.AlignHCenter
+                    }
+                }
+
+                // Always shown and wide enough to grab: the style's default hides it until hovered.
+                ScrollBar {
+                    id: gridBar
+                    objectName: "gridScrollBar"
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    anchors.rightMargin: 4
+                    width: 14
+                    policy: ScrollBar.AlwaysOn
+                    minimumSize: 0.04
+                    visible: grid.contentHeight > grid.height
+                    contentItem: Item {
+                        implicitWidth: 14
+                        implicitHeight: 40
+                        Rectangle {
+                            // thinner until the mouse is near, like Windows 11, but always visible
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: gridBar.hovered || gridBar.pressed ? 10 : 6
+                            height: parent.height
+                            radius: width / 2
+                            color: gridBar.pressed ? Theme.accent : gridBar.hovered ? "#9a9a9a" : "#6b6b6b"
+                            Behavior on width { NumberAnimation { duration: 100 } }
+                        }
+                    }
+                    background: Rectangle {
+                        radius: 7
+                        color: gridBar.hovered || gridBar.pressed ? "#2a2a2a" : "transparent"
                     }
                 }
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from photolib.core.config import APP_DIR, DB_NAME, DEFAULT_TAG_IGNORE, DUMP_DIR, LIBRARY_DIR
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS items_taken_at ON items(taken_at);
 CREATE INDEX IF NOT EXISTS items_sha1 ON items(sha1);
 CREATE INDEX IF NOT EXISTS items_size ON items(size);
+CREATE INDEX IF NOT EXISTS items_paired_raw ON items(paired_raw_id);  -- schema 4: hides paired RAWs fast
 
 CREATE TABLE IF NOT EXISTS tags (
     id   INTEGER PRIMARY KEY,

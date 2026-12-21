@@ -12,7 +12,7 @@ from PIL import Image, ImageCms
 
 from photolib.core import printing
 from photolib.core.browse import BrowseFilter, query_items
-from photolib.core.db import Library
+from photolib.core.db import SCHEMA_VERSION, Library
 from photolib.core.hashing import sha1_file
 
 
@@ -244,7 +244,7 @@ def test_old_library_gets_the_print_table(library_root: Path) -> None:
     lib.conn.commit()
     lib.close()
     lib = Library.open(library_root)
-    assert lib.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert lib.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     cols = {r[1] for r in lib.conn.execute("PRAGMA table_info(print_items)")}
     assert {"export_path", "export_sha1"} <= cols
     lib.close()
@@ -260,7 +260,7 @@ def test_schema_2_library_gets_the_export_hash_column(library_root: Path) -> Non
     lib.close()
     lib = Library.open(library_root)
     assert "export_sha1" in {r[1] for r in lib.conn.execute("PRAGMA table_info(print_items)")}
-    assert lib.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert lib.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     lib.close()
 
 

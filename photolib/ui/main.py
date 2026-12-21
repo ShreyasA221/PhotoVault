@@ -16,6 +16,10 @@ def qml_dir() -> Path:
     return QML_DIR
 
 
+def asset(name: str) -> Path:
+    return qml_dir().parent / "assets" / name
+
+
 def create_engine(controller, backup_controller=None, import_controller=None, app_settings=None,
                   print_controller=None):
     """Engine with the image providers and the ``library``, ``backup``, ``importer``, ``prints``
@@ -101,6 +105,9 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv[:1])
     app.setOrganizationName("PhotoLibrary")
     app.setApplicationName("Photo Library")
+    from PySide6.QtGui import QIcon
+
+    app.setWindowIcon(QIcon(str(asset("app.png"))))  # placeholder: packaging/make_icon.py
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setFont(QFont("Segoe UI Variable", 10))
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import date, datetime, timedelta
 from pathlib import PurePosixPath
@@ -143,6 +144,8 @@ class GridRow:
     year: int | None = None
     start: int = 0  # index into the item list
     count: int = 0
+    key: str = ""  # header rows: the month ("2019-10", "" = Undated)
+    collapsed: bool = False  # header rows: its tiles are hidden
 
 
 _VISIBLE = "i.deleted_at IS NULL AND i.id NOT IN (SELECT paired_raw_id FROM items WHERE paired_raw_id IS NOT NULL)"
@@ -254,8 +257,10 @@ def build_rows(
     *,
     by_date: bool = True,
     month_tags: dict[str, list[str]] | None = None,
+    collapsed: Collection[str] = (),
 ) -> list[GridRow]:
-    """Flatten items into header rows and rows of up to ``columns`` tiles."""
+    """Flatten items into header rows and rows of up to ``columns`` tiles. Months in
+    ``collapsed`` keep their header but show no tiles."""
     columns = max(1, columns)
     rows: list[GridRow] = []
 
@@ -277,8 +282,12 @@ def build_rows(
         n = end - start
         tags = (month_tags or {}).get(month or "", [])
         meta = " · ".join([*tags, f"{n} item" + ("" if n == 1 else "s")])
-        rows.append(GridRow("header", title=_month_title(month), meta=meta, year=year, start=start, count=n))
-        tile_rows(start, end, year)
+        key = month or ""
+        folded = key in collapsed
+        rows.append(GridRow("header", title=_month_title(month), meta=meta, year=year, start=start, count=n,
+                            key=key, collapsed=folded))
+        if not folded:
+            tile_rows(start, end, year)
         start = end
     return rows
 

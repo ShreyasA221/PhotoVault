@@ -314,3 +314,115 @@ def test_qml_backup_page_and_plug_in_prompt(controller: LibraryController, tmp_p
     wait_until(lambda: False, timeout=0.2)
     assert warnings == []
     engine.deleteLater()
+
+
+# ------------------------------------------------------------------ collapsing, select month, album sections
+
+
+def _headers(c: LibraryController) -> list[int]:
+    return [n for n, r in enumerate(c.timeline.rows()) if r.kind == "header"]
+
+
+def test_collapse_month_keeps_other_rows_and_is_remembered(controller: LibraryController) -> None:
+    tl = controller.timeline
+    controller.columns = 1  # one tile per row: every month has visible tile rows
+    before = list(tl.rows())
+    first = _headers(controller)[0]
+    removed: list[tuple[int, int]] = []
+    resets: list[int] = []
+    tl.rowsRemoved.connect(lambda _p, a, b: removed.append((a, b)))
+    tl.modelReset.connect(lambda: resets.append(1))
+    controller.toggleMonth(first)
+    month = before[first]
+    assert tl.data(tl.index(first), TimelineModel.Collapsed) is True
+    assert resets == [] and removed == [(first + 1, first + month.count)]  # only its tiles went
+    assert tl.rowCount() == len(before) - month.count
+    assert not controller.allCollapsed
+    # an item of a folded month reveals its heading
+    assert controller.rowForItem(month.start) == first
+    # remembered for this library
+    again = LibraryController(controller.library)
+    assert [r.collapsed for r in again.timeline.rows() if r.kind == "header"][0] is True
+    controller.setAllCollapsed(True)
+    assert controller.allCollapsed and all(r.kind == "header" for r in tl.rows())
+    controller.setAllCollapsed(False)
+    assert tl.rows() == [r for r in before]  # back to the original layout
+
+
+def test_select_month_then_tag_it(controller: LibraryController) -> None:
+    first = _headers(controller)[0]
+    month = controller.timeline.rows()[first]
+    controller.selectMonth(first)
+    assert controller.selectedCount == month.count and controller.monthSelected(first)
+    assert controller.tagSelection(["Whole month"], "event") == ["Whole month"]
+    controller.clearSelection()
+    controller.openTag("Whole month")
+    assert controller.count == month.count
+    controller.clearSearch()
+    controller.selectMonth(first)
+    controller.selectMonth(first)  # second click unselects the month
+    assert controller.selectedCount == 0
+
+
+def test_tagging_does_not_rebuild_tile_rows(controller: LibraryController) -> None:
+    """After a tag edit only month headings change: tiles (and their thumbnails) stay."""
+    tl = controller.timeline
+    controller.toggleSelected(0)
+    changed: list[int] = []
+    resets: list[int] = []
+    tl.dataChanged.connect(lambda a, b, roles=None: changed.extend(range(a.row(), b.row() + 1)))
+    tl.modelReset.connect(lambda: resets.append(1))
+    controller.tagSelection(["Fresh"], "other")
+    assert resets == []
+    assert changed and all(tl.rows()[n].kind == "header" for n in changed)
+
+
+def test_album_sections_fold_under_all(controller: LibraryController) -> None:
+    controller.albumKind = "all"
+    sections = controller.albumSections
+    kinds = [s["kind"] for s in sections]
+    assert kinds and kinds == sorted(kinds, key=["event", "people", "place", "other", "source"].index)
+    assert sum(s["count"] for s in sections) == controller.albums.rowCount()
+    kind = kinds[0]
+    controller.toggleAlbumSection(kind)
+    assert next(s for s in controller.albumSections if s["kind"] == kind)["collapsed"] is True
+    controller.albumKind = kind  # a single-kind tab never hides its albums
+    assert controller.albumSections[0]["collapsed"] is False
+    controller.albumKind = "all"
+    controller.toggleAlbumSection(kind)
+    assert not any(s["collapsed"] for s in controller.albumSections)
+
+
+def test_qml_scrollbar_select_all_and_folding(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    wait_until(lambda: False, timeout=0.3)
+    bar = win.findChild(QObject, "gridScrollBar")
+    assert bar is not None and bar.property("width") >= 12  # always shown, wide enough to drag
+    assert bar.property("visible") == (bar.property("size") < 1)
+    select_all = win.findChild(QObject, "selectAllButton")
+    QMetaObject.invokeMethod(select_all, "click")
+    assert controller.selectedCount == controller.count
+    QMetaObject.invokeMethod(select_all, "click")
+    assert controller.selectedCount == 0
+    fold = win.findChild(QObject, "collapseAllButton")
+    QMetaObject.invokeMethod(fold, "click")
+    wait_until(lambda: False, timeout=0.2)
+    assert controller.allCollapsed
+    QMetaObject.invokeMethod(fold, "click")
+    wait_until(lambda: False, timeout=0.2)
+    assert not controller.allCollapsed
+    win.setProperty("section", "albums")
+    wait_until(lambda: False, timeout=0.3)
+    controller.toggleAlbumSection(controller.albumSections[0]["kind"])
+    wait_until(lambda: False, timeout=0.2)
+    controller.toggleAlbumSection(controller.albumSections[0]["kind"])
+    win.setProperty("section", "timeline")
+    wait_until(lambda: False, timeout=0.2)
+    assert warnings == []
+
+
+def test_app_icon_files_exist() -> None:
+    from photolib.ui.main import asset
+
+    assert asset("app.png").is_file()  # window icon
+    assert asset("app.ico").is_file()  # exe icon (photolib.spec)

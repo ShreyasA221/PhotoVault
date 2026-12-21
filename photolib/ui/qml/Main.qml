@@ -46,6 +46,19 @@ ApplicationWindow {
         timelinePage.reveal(back)
     }
     function showToast(text) { toast.text = text; toast.opacity = 1; toastTimer.restart() }
+    // An album opened from Albums / People / Places: the timeline shows just that album, titled
+    // with its name and with a way back.
+    property string albumName: ""
+    property string albumFrom: "albums"
+    readonly property bool inAlbum: albumName !== "" && section === "timeline"
+                                    && library.searchTags.length === 1 && library.searchTags[0] === albumName
+    function openAlbum(name) {
+        albumFrom = section
+        selectSection("timeline")
+        library.openTag(name)
+        albumName = name
+    }
+
     function selectSection(name) {
         if (name === "videos") library.kind = "video"
         else if (name === "timeline" && section === "videos") library.kind = "all"
@@ -73,7 +86,9 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: win.onTimeline
-            heading: win.section === "videos" ? "Videos" : "Timeline"
+            heading: win.section === "videos" ? "Videos" : win.inAlbum ? win.albumName : "Timeline"
+            backLabel: win.inAlbum ? (win.albumFrom === "people" ? "People" : win.albumFrom === "places" ? "Places" : "Albums") : ""
+            onBack: { library.clearSearch(); win.albumName = ""; win.selectSection(win.albumFrom) }
             onOpen: (index) => win.openViewer(index)
             onAddTags: bulkTag.open()
             onAddToAlbum: albumPicker.open()
@@ -85,7 +100,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             visible: win.onAlbums
             heading: win.section === "people" ? "People" : win.section === "places" ? "Places" : "Albums"
-            onOpenAlbum: (name) => { win.selectSection("timeline"); library.openTag(name) }
+            onOpenAlbum: (name) => win.openAlbum(name)
             onManageTags: win.section = "tags"
             onNewSmartAlbum: {
                 win.selectSection("timeline")

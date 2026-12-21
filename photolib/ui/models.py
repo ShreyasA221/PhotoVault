@@ -7,6 +7,7 @@ only the visible rows are ever instantiated.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -32,7 +33,7 @@ from photolib.core.fileops import long_path
 
 
 class TimelineModel(QAbstractListModel):
-    RowType, Title, Meta, Year, Tiles = range(Qt.UserRole + 1, Qt.UserRole + 6)
+    RowType, Title, Meta, Year, Tiles, Collapsed = range(Qt.UserRole + 1, Qt.UserRole + 7)
 
     def __init__(self, controller: LibraryController) -> None:
         super().__init__(controller)
@@ -46,6 +47,7 @@ class TimelineModel(QAbstractListModel):
             self.Meta: QByteArray(b"meta"),
             self.Year: QByteArray(b"year"),
             self.Tiles: QByteArray(b"tiles"),
+            self.Collapsed: QByteArray(b"collapsed"),
         }
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -65,20 +67,59 @@ class TimelineModel(QAbstractListModel):
             return r.year if r.year is not None else -1
         if role == self.Tiles:
             return [self._c.tile(i) for i in range(r.start, r.start + r.count)] if r.kind == "tiles" else []
+        if role == self.Collapsed:
+            return r.collapsed
         return None
 
-    def set_rows(self, rows: list[GridRow]) -> None:
+    def set_rows(self, rows: list[GridRow], *, changed_only: bool = False) -> None:
+        """``changed_only``: the items are the same, so a row equal to the old one needs no
+        update (its tiles keep their thumbnails)."""
         same_shape = len(rows) == len(self._rows) and all(
             (a.kind, a.start, a.count) == (b.kind, b.start, b.count) for a, b in zip(rows, self._rows)
         )
         if same_shape and rows:
             # Same layout (e.g. after tagging): update in place so the view keeps its scroll position.
-            self._rows = rows
-            self.dataChanged.emit(self.index(0), self.index(len(rows) - 1))
+            old, self._rows = self._rows, rows
+            if not changed_only:
+                self.dataChanged.emit(self.index(0), self.index(len(rows) - 1))
+                return
+            for n, (a, b) in enumerate(zip(old, rows)):
+                if a != b:
+                    self.dataChanged.emit(self.index(n), self.index(n))
             return
         self.beginResetModel()
         self._rows = rows
         self.endResetModel()
+
+    def patch_rows(self, rows: list[GridRow]) -> None:
+        """Change only the rows that differ (a month collapsed or expanded), so the view keeps
+        its scroll position instead of jumping back to the top as a reset would."""
+        old = self._rows
+        p = 0
+        while p < min(len(old), len(rows)) and old[p] == rows[p]:
+            p += 1
+        s = 0
+        while s < min(len(old), len(rows)) - p and old[-1 - s] == rows[-1 - s]:
+            s += 1
+        old_mid, new_mid = old[p:len(old) - s], rows[p:len(rows) - s]
+        # a header that only changed its collapsed flag is updated in place
+        changed: list[int] = []
+        while old_mid and new_mid and old_mid[0].kind == new_mid[0].kind == "header" \
+                and old_mid[0].key == new_mid[0].key and old_mid[0].start == new_mid[0].start:
+            self._rows[p] = new_mid[0]
+            changed.append(p)
+            old_mid, new_mid, p = old_mid[1:], new_mid[1:], p + 1
+        if old_mid:
+            self.beginRemoveRows(QModelIndex(), p, p + len(old_mid) - 1)
+            del self._rows[p:p + len(old_mid)]
+            self.endRemoveRows()
+        if new_mid:
+            self.beginInsertRows(QModelIndex(), p, p + len(new_mid) - 1)
+            self._rows[p:p] = new_mid
+            self.endInsertRows()
+        assert self._rows == rows
+        for n in changed:
+            self.dataChanged.emit(self.index(n), self.index(n), [self.Collapsed, self.Title, self.Meta])
 
     def rows(self) -> list[GridRow]:
         return self._rows
@@ -168,6 +209,7 @@ class LibraryController(QObject):
     printsChanged = Signal()  # something was queued, exported or printed
     printNotice = Signal(str)  # short message for a toast
     printAgainAsked = Signal("QVariantList", str)  # item ids, "Printed on <date>. Add again?"
+    collapseChanged = Signal()  # months or album sections collapsed / expanded
 
     def __init__(self, lib: Library, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -185,6 +227,10 @@ class LibraryController(QObject):
         self._album_kind = "all"
         self._album_query = ""
         self._tag_rows = DictListModel(["tagId", "name", "kind", "count"], self)
+        self._album_sections: list[dict] = []
+        # remembered per library: months ("2019-10", "" = Undated) and album kinds folded away
+        self._collapsed = set(self._load_list("collapsed_months"))
+        self._collapsed_kinds = set(self._load_list("collapsed_album_kinds"))
         # id -> (absolute path, sha1, kind), read by the image provider threads
         self.media_index: dict[int, tuple[Path, str, str]] = {}
         self.reload()
@@ -222,17 +268,86 @@ class LibraryController(QObject):
             self._active_saved = -1
         self.reload()
 
-    def _rebuild_rows(self) -> None:
-        self._timeline.set_rows(
-            browse.build_rows(
-                self._items, self._columns, by_date=self._filter.by_date, month_tags=self._month_tags
-            )
+    def _rebuild_rows(self, *, patch: bool = False, changed_only: bool = False) -> None:
+        rows = browse.build_rows(
+            self._items, self._columns, by_date=self._filter.by_date, month_tags=self._month_tags,
+            collapsed=self._collapsed,
         )
+        if patch:
+            self._timeline.patch_rows(rows)
+        else:
+            self._timeline.set_rows(rows, changed_only=changed_only)
+        self.collapseChanged.emit()
+
+    def _load_list(self, key: str) -> list[str]:
+        try:
+            value = json.loads(self._lib.setting(key) or "[]")
+        except ValueError:
+            return []
+        return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+    def _save_collapsed(self) -> None:
+        self._lib.set_setting("collapsed_months", json.dumps(sorted(self._collapsed)))
+        self._lib.set_setting("collapsed_album_kinds", json.dumps(sorted(self._collapsed_kinds)))
+
+    # ----------------------------------------------------------- collapsing months
+
+    def _month_keys(self) -> set[str]:
+        return {r.key for r in self._timeline.rows() if r.kind == "header"}
+
+    @Slot(int)
+    def toggleMonth(self, row: int) -> None:
+        """Collapse or expand the month whose header is at ``row``."""
+        rows = self._timeline.rows()
+        if not 0 <= row < len(rows) or rows[row].kind != "header":
+            return
+        self._collapsed ^= {rows[row].key}
+        self._save_collapsed()
+        self._rebuild_rows(patch=True)
+
+    @Slot(bool)
+    def setAllCollapsed(self, collapse: bool) -> None:
+        """Collapse or expand every month in the current view."""
+        keys = self._month_keys()
+        self._collapsed = self._collapsed | keys if collapse else self._collapsed - keys
+        self._save_collapsed()
+        self._rebuild_rows(patch=True)
+
+    def _get_all_collapsed(self) -> bool:
+        headers = [r for r in self._timeline.rows() if r.kind == "header"]
+        return bool(headers) and all(r.collapsed for r in headers)
+
+    allCollapsed = Property(bool, _get_all_collapsed, notify=collapseChanged)
+
+    def _get_has_months(self) -> bool:
+        return self._filter.by_date and bool(self._items)
+
+    hasMonths = Property(bool, _get_has_months, notify=collapseChanged)
+
+    @Slot(int)
+    def selectMonth(self, row: int) -> None:
+        """Select every item of the month whose header is at ``row`` (or clear it if all are)."""
+        rows = self._timeline.rows()
+        if not 0 <= row < len(rows) or rows[row].kind != "header":
+            return
+        r = rows[row]
+        ids = {self._items[i].id for i in range(r.start, r.start + r.count)}
+        self._selected = self._selected - ids if ids <= self._selected else self._selected | ids
+        self._timeline.refresh_items(set(range(r.start, r.start + r.count)))
+        self.selectionChanged.emit()
+
+    @Slot(int, result=bool)
+    def monthSelected(self, row: int) -> bool:
+        rows = self._timeline.rows()
+        if not 0 <= row < len(rows) or rows[row].kind != "header":
+            return False
+        r = rows[row]
+        return all(self._items[i].id in self._selected for i in range(r.start, r.start + r.count))
 
     def _reload_tags(self) -> None:
         conn = self._lib.conn
         kind = None if self._album_kind == "all" else self._album_kind
-        self._albums.set_rows([
+        cards = [
             {
                 "tagId": a.id,
                 "name": a.name,
@@ -243,16 +358,61 @@ class LibraryController(QObject):
                 "covers": list(a.cover_ids),
             }
             for a in tagging.list_albums(conn, kind=kind, query=self._album_query)
-        ])
+        ]
+        self._albums.set_rows(cards)
+        self._build_album_sections(cards)
         self._tag_rows.set_rows([
             {"tagId": t.id, "name": t.name, "kind": t.kind, "count": t.count} for t in tagging.list_tags(conn)
         ])
         self.tagsChanged.emit()
 
+    _SECTION_LABELS = {"event": "Events", "people": "People", "place": "Places", "other": "Other",
+                       "source": "Sources"}
+
+    def _build_album_sections(self, cards: list[dict]) -> None:
+        """The Albums page: one section per kind (in tab order), each collapsible under All."""
+        order = list(self._SECTION_LABELS)
+        groups: dict[str, list[dict]] = {}
+        for card in cards:
+            groups.setdefault(card["kind"], []).append(card)
+        self._album_sections = [
+            {
+                "kind": k,
+                "label": self._SECTION_LABELS[k],
+                "count": len(groups[k]),
+                "collapsed": self._album_kind == "all" and k in self._collapsed_kinds,
+                "cards": groups[k],
+            }
+            for k in sorted(groups, key=lambda k: order.index(k) if k in order else len(order))
+        ]
+
+    def _get_album_sections(self) -> list:
+        return self._album_sections
+
+    albumSections = Property("QVariantList", _get_album_sections, notify=tagsChanged)
+
+    @Slot(str)
+    def toggleAlbumSection(self, kind: str) -> None:
+        self._collapsed_kinds ^= {kind}
+        self._save_collapsed()
+        self._build_album_sections([c for sec in self._album_sections for c in sec["cards"]])
+        self.tagsChanged.emit()
+
+    def after_library_change(self) -> None:
+        """Items were added or removed (an import, an undo): reload everything."""
+        self._reload_tags()
+        self.reload()
+
     def _after_tag_edit(self) -> None:
         """Tags changed: albums, month meta lines and tag searches may all change."""
         self._reload_tags()
-        self.reload()
+        if self._filter.tags or self._filter.untagged:
+            self.reload()  # which items match may have changed
+        else:
+            # Same items: only the month lines ("Diwali · Pune · 34 items") change. Rows keep
+            # their shape, so the grid updates in place and no thumbnail is reloaded.
+            self._month_tags = browse.month_tags(self._lib.conn, self._filter)
+            self._rebuild_rows(changed_only=True)
 
     def tile(self, index: int) -> dict:
         it = self._items[index]
@@ -722,10 +882,14 @@ class LibraryController(QObject):
 
     @Slot(int, result=int)
     def rowForItem(self, index: int) -> int:
+        """The tile row showing this item, or its month header if the month is collapsed."""
+        header = -1
         for n, r in enumerate(self._timeline.rows()):
-            if r.kind == "tiles" and r.start <= index < r.start + r.count:
-                return n
-        return -1
+            if r.start <= index < r.start + r.count:
+                if r.kind == "tiles":
+                    return n
+                header = n
+        return header
 
     @Slot(int, result=int)
     def firstItemInRow(self, row: int) -> int:

@@ -457,7 +457,7 @@ class ImportController(QObject):
 
     def _on_moved(self, result, error: str) -> None:
         self._plan = None
-        self._lc._after_tag_edit()  # new items and tags
+        self._lc.after_library_change()  # new items and tags
         self.importsChanged.emit()
         self._dump_changed()
         if result is None:
@@ -556,7 +556,7 @@ class ImportController(QObject):
     def _on_undone(self, text: str) -> None:
         self._message = text
         self._stage = ""
-        self._lc._after_tag_edit()
+        self._lc.after_library_change()
         self.importsChanged.emit()
         self._dump_changed()
         self._set_step("start")

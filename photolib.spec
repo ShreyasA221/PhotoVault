@@ -14,7 +14,7 @@ hidden = collect_submodules("pillow_heif") + [
 app = Analysis(
     ["packaging/app_entry.py"],
     pathex=["."],
-    datas=[("photolib/ui/qml", "photolib/ui/qml")],
+    datas=[("photolib/ui/qml", "photolib/ui/qml"), ("photolib/ui/assets", "photolib/ui/assets")],
     hiddenimports=hidden,
     excludes=["tkinter", "pytest"],
 )
@@ -31,6 +31,7 @@ app_exe = EXE(
     exclude_binaries=True,
     name="PhotoLibrary",
     console=False,
+    icon="photolib/ui/assets/app.ico",  # placeholder: packaging/make_icon.py
     upx=False,
 )
 cli_exe = EXE(
@@ -39,6 +40,7 @@ cli_exe = EXE(
     exclude_binaries=True,
     name="photolib",
     console=True,
+    icon="photolib/ui/assets/app.ico",
     upx=False,
 )
 coll = COLLECT(

@@ -90,6 +90,23 @@ class _Provider(QQuickAsyncImageProvider):
 
 
 class ThumbProvider(_Provider):
+    """Thumbnails already in the disk cache are read on their own pool, so a tile scrolled back
+    into view never waits behind thumbnails still being made or full-size viewer images."""
+
+    def __init__(self, lookup: MediaLookup, library_root: Path, pool: QThreadPool,
+                 cached_pool: QThreadPool | None = None) -> None:
+        super().__init__(lookup, library_root, pool)
+        self.cached_pool = cached_pool or pool
+
+    def requestImageResponse(self, ident: str, requested: QSize) -> QQuickImageResponse:
+        media = self._media(ident)
+        if not media:
+            return _Response(QImage, self.cached_pool)
+        cached = thumbs.thumb_path(self.app_dir / "thumbs", media[1])
+        if cached.exists():
+            return _Response(lambda: QImage(str(cached)), self.cached_pool)
+        return _Response(lambda: self.render(media, requested), self.pool)
+
     def render(self, media, requested: QSize) -> QImage:
         path, sha1, kind = media
         out = thumbs.ensure_thumbnail(
@@ -111,9 +128,26 @@ class FullImageProvider(_Provider):
         return pil_to_qimage(thumbs.load_image(path, (min(w, FULL_MAX), min(h, FULL_MAX))))
 
 
-def install_providers(engine, lookup: MediaLookup, library_root: Path) -> QThreadPool:
-    pool = QThreadPool()
-    pool.setMaxThreadCount(max(2, QThreadPool.globalInstance().maxThreadCount() - 1))
-    engine.addImageProvider("thumb", ThumbProvider(lookup, library_root, pool))
-    engine.addImageProvider("full", FullImageProvider(lookup, library_root, pool))
-    return pool
+class ProviderPools:
+    """The providers' worker pools: slow work (making thumbnails, full-size images) and
+    reading cached thumbnails, kept apart so the grid never waits behind slow work."""
+
+    def __init__(self) -> None:
+        self.work = QThreadPool()
+        self.work.setMaxThreadCount(max(2, QThreadPool.globalInstance().maxThreadCount() - 2))
+        self.cached = QThreadPool()
+        self.cached.setMaxThreadCount(2)
+
+    def clear(self) -> None:
+        self.work.clear()
+        self.cached.clear()
+
+    def waitForDone(self, msecs: int) -> bool:
+        return self.work.waitForDone(msecs) & self.cached.waitForDone(msecs)
+
+
+def install_providers(engine, lookup: MediaLookup, library_root: Path) -> ProviderPools:
+    pools = ProviderPools()
+    engine.addImageProvider("thumb", ThumbProvider(lookup, library_root, pools.work, pools.cached))
+    engine.addImageProvider("full", FullImageProvider(lookup, library_root, pools.work))
+    return pools
