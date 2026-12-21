@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -124,6 +125,27 @@ def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _connect(db: Path, wait_s: float = 15.0) -> sqlite3.Connection:
+    """Open the database in WAL mode. Right after a process using it died, Windows (or a virus
+    scanner) can still hold its -wal/-shm files for a moment, which SQLite reports as "disk I/O
+    error" or "database is locked": wait and try again rather than fail. Nothing is changed on
+    disk between tries."""
+    end = time.monotonic() + wait_s
+    delay = 0.1
+    while True:
+        conn = sqlite3.connect(db, timeout=5)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return conn
+        except sqlite3.OperationalError as exc:
+            conn.close()
+            transient = "disk i/o error" in str(exc).lower() or "locked" in str(exc).lower()
+            if not transient or time.monotonic() >= end:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 1.0)
+
+
 class Library:
     """A library root: ``Library\\`` tree plus ``.photoapp\\library.db``."""
 
@@ -140,8 +162,7 @@ class Library:
         root = Path(root).resolve()
         (root / APP_DIR).mkdir(parents=True, exist_ok=True)
         (root / LIBRARY_DIR).mkdir(exist_ok=True)
-        conn = sqlite3.connect(root / APP_DIR / DB_NAME)
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = _connect(root / APP_DIR / DB_NAME)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")  # an undo log must survive a power cut
         version = conn.execute("PRAGMA user_version").fetchone()[0]

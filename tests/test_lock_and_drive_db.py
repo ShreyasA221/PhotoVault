@@ -141,3 +141,33 @@ def test_tests_never_use_the_real_settings_store(_isolated_app_settings: Path) -
     s = QSettings()  # how the app opens its settings
     assert s.format() == QSettings.IniFormat
     assert Path(s.fileName()).resolve().is_relative_to(_isolated_app_settings.resolve())
+
+
+def test_open_waits_out_a_transient_disk_io_error(tmp_path: Path, monkeypatch) -> None:
+    """Just after a killed process, Windows can briefly hold the WAL files: opening retries."""
+    from photolib.core import db as dbmod
+
+    real_connect = sqlite3.connect
+    fails = {"left": 2}
+
+    class Flaky:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *a):
+            if sql.startswith("PRAGMA journal_mode") and fails["left"]:
+                fails["left"] -= 1
+                raise sqlite3.OperationalError("disk I/O error")
+            return self._conn.execute(sql, *a)
+
+        def close(self):
+            self._conn.close()
+
+    monkeypatch.setattr(dbmod.sqlite3, "connect", lambda *a, **k: Flaky(real_connect(*a, **k)))
+    conn = dbmod._connect(tmp_path / "x.db", wait_s=5)
+    assert fails["left"] == 0
+    conn.close()
+
+    fails["left"] = 99  # a lasting error is still reported
+    with pytest.raises(sqlite3.OperationalError):
+        dbmod._connect(tmp_path / "x.db", wait_s=0.3)

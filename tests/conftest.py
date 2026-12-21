@@ -18,6 +18,17 @@ IST = timezone(timedelta(hours=5, minutes=30))
 SONY = {"make": "SONY", "model": "ILCE-6100"}
 
 
+@pytest.fixture(autouse=True)
+def _dispose_qml():
+    """Tear down each test's QML windows before their controllers go away (else every binding
+    logs "Cannot read property ... of null" when Python exits)."""
+    yield
+    import sys
+
+    if "photolib.ui.main" in sys.modules:
+        sys.modules["photolib.ui.main"].dispose_all_engines()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolated_app_settings(tmp_path_factory):
     """No test may read or write the real app settings (the Windows registry): every

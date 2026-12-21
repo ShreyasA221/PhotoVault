@@ -33,6 +33,7 @@ def create_engine(controller, backup_controller=None, import_controller=None, ap
     engine._pool = install_providers(  # keep the pool alive with the engine
         engine, lambda item_id: controller.media_index.get(item_id), controller.library.root
     )
+    engine._library = controller  # bindings read it: it must outlive the QML (see dispose_engine)
     engine._backup = backup_controller or BackupController(controller)
     engine._importer = import_controller or ImportController(controller)
     engine._settings = app_settings or AppSettings(controller.library.root)
@@ -43,7 +44,38 @@ def create_engine(controller, backup_controller=None, import_controller=None, ap
     ctx.setContextProperty("importer", engine._importer)
     ctx.setContextProperty("appSettings", engine._settings)
     ctx.setContextProperty("prints", engine._prints)
+    _live_engines.append(engine)
     return engine
+
+
+_live_engines: list = []
+
+
+def dispose_engine(engine) -> None:
+    """Destroy the QML before the engine and the Python controllers its bindings read; left to
+    interpreter shutdown, the order is arbitrary and every binding logs "Cannot read property
+    ... of null"."""
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    if engine in _live_engines:
+        _live_engines.remove(engine)
+    if not shiboken6.isValid(engine):  # already deleted by its owner
+        return
+    for root in engine.rootObjects():
+        if hasattr(root, "close"):
+            root.close()
+        root.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QCoreApplication.processEvents()
+    if shiboken6.isValid(engine):  # its owner may have queued it for deletion already
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def dispose_all_engines() -> None:
+    for engine in list(_live_engines):
+        dispose_engine(engine)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -114,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     # Let in-flight thumbnail jobs finish before the providers they use go away.
     engine._pool.clear()
     engine._pool.waitForDone(10_000)
+    dispose_engine(engine)
     del engine
     lib.close()
     lock.release()
