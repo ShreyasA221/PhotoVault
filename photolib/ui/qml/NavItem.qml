@@ -7,6 +7,7 @@ AbstractButton {
     id: root
     property string iconPath: ""
     property bool active: false
+    property int badge: 0  // a count on the right (0 = none)
 
     implicitHeight: iconPath ? 40 : 34
     Layout.fillWidth: true
@@ -40,6 +41,15 @@ AbstractButton {
             text: root.text
             color: root.enabled ? (root.active ? Theme.text : Theme.textSoft) : Theme.off
             elide: Text.ElideRight
+        }
+        Rectangle {
+            visible: root.badge > 0
+            Layout.rightMargin: 8
+            implicitWidth: Math.max(20, badgeLabel.implicitWidth + 12)
+            implicitHeight: 20
+            radius: 10
+            color: Theme.chip
+            Label { id: badgeLabel; anchors.centerIn: parent; text: root.badge; font.pixelSize: 11; color: Theme.text }
         }
     }
 }

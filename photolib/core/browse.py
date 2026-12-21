@@ -27,11 +27,14 @@ DATE_SOURCE_LABELS = {
     "filename": "File name",
     "folder": "Folder name",
     "mtime": "File modified time",
+    "clock_fixed": "Camera clock, corrected on import",
 }
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July",
            "August", "September", "October", "November", "December")
 
 
+PRINT_FILTERS = ("", "not_printed", "queued", "printed")
+PRINT_FILTER_LABELS = {"": "Any", "not_printed": "Not printed yet", "queued": "In print queue", "printed": "Printed"}
 SOURCES = ("Camera", "Phone", "WhatsApp", "Screenshot", "")  # "" = source not known
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -49,6 +52,7 @@ class BrowseFilter:
     date_from: str | None = None  # YYYY-MM-DD, inclusive
     date_to: str | None = None  # YYYY-MM-DD, inclusive
     untagged: bool = False  # no tags apart from the automatic source tags
+    printing: str = ""  # "" | not_printed | queued | printed (print queue, §13)
 
     @property
     def by_date(self) -> bool:
@@ -76,6 +80,9 @@ class BrowseFilter:
             parts.append("videos" if self.kind == "video" else "photos")
         if self.untagged:
             parts.append("untagged")
+        if self.printing:
+            parts.append({"not_printed": "not printed yet", "queued": "in print queue",
+                          "printed": "printed"}[self.printing])
         if self.hidden_sources:
             parts.append("hiding " + ", ".join(s or "unknown source" for s in self.hidden_sources))
         return " · ".join(parts)
@@ -102,6 +109,8 @@ class BrowseFilter:
     def validate(self) -> None:
         if self.kind not in KINDS or self.sort not in SORTS:
             raise ValueError("bad kind or sort")
+        if self.printing not in PRINT_FILTERS:
+            raise ValueError("bad print filter")
         for d in (self.date_from, self.date_to):
             if d is not None and not _DATE_RE.match(d):
                 raise ValueError(f"bad date {d!r}")
@@ -120,6 +129,7 @@ class GridItem:
     on_laptop: bool
     has_raw: bool
     source: str | None
+    print_state: str = ""  # "" | queued (queued or exported) | printed
 
     @property
     def month(self) -> str | None:
@@ -183,7 +193,20 @@ def _where(f: BrowseFilter) -> tuple[str, list]:
             "NOT EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id "
             "WHERE it.item_id = i.id AND t.kind <> 'source')"
         )
+    if f.printing == "printed":
+        clauses.append("EXISTS (SELECT 1 FROM print_items p WHERE p.item_id = i.id AND p.status = 'printed')")
+    elif f.printing == "queued":
+        clauses.append("EXISTS (SELECT 1 FROM print_items p WHERE p.item_id = i.id AND p.status <> 'printed')")
+    elif f.printing == "not_printed":
+        clauses.append("i.kind <> 'video' AND NOT EXISTS "
+                       "(SELECT 1 FROM print_items p WHERE p.item_id = i.id AND p.status = 'printed')")
     return " AND ".join(clauses), args
+
+
+_PRINT_STATE = (
+    "(SELECT CASE WHEN SUM(p.status <> 'printed') > 0 THEN 'queued' WHEN COUNT(*) > 0 THEN 'printed' "
+    "ELSE '' END FROM print_items p WHERE p.item_id = i.id)"
+)
 
 
 def query_items(conn: sqlite3.Connection, f: BrowseFilter) -> list[GridItem]:
@@ -196,10 +219,10 @@ def query_items(conn: sqlite3.Connection, f: BrowseFilter) -> list[GridItem]:
     }[f.sort]
     rows = conn.execute(
         f"SELECT i.id, i.rel_path, i.kind, i.taken_at, i.sha1, i.duration, i.on_laptop, "
-        f"i.paired_raw_id IS NOT NULL, i.source FROM items i WHERE {where} ORDER BY {order}",
+        f"i.paired_raw_id IS NOT NULL, i.source, {_PRINT_STATE} FROM items i WHERE {where} ORDER BY {order}",
         args,
     )
-    return [GridItem(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), bool(r[7]), r[8]) for r in rows]
+    return [GridItem(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), bool(r[7]), r[8], r[9] or "") for r in rows]
 
 
 def month_tags(conn: sqlite3.Connection, f: BrowseFilter | None = None, top: int = 2) -> dict[str, list[str]]:

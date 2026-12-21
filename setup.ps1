@@ -66,7 +66,7 @@ foreach ($tool in @("exiftool", "ffmpeg")) {
     $inVendor = Test-Path (Join-Path $PSScriptRoot "vendor\$tool.exe")
     $onPath = [bool](Get-Command $tool -ErrorAction SilentlyContinue)
     if (-not ($inVendor -or $onPath)) {
-        Write-Host "Optional: $tool.exe not found (put it in vendor\ or on PATH)." -ForegroundColor Yellow
+        Write-Host "Optional: $tool.exe not found (run .\get_vendor.ps1, or put it in vendor\ or on PATH)." -ForegroundColor Yellow
     }
 }
 

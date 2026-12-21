@@ -54,6 +54,7 @@ class PlannedItem:
     is_paired_raw: bool = False
     sidecar: Path | None = None
     sidecar_target_rel: str | None = None
+    original_date: DateResult | None = None  # before a camera-clock shift from the review
 
 
 @dataclass(eq=False)
@@ -75,6 +76,7 @@ class ImportPlan:
     unsupported: list[Path] = field(default_factory=list)
     tag_counts: dict[str, int] = field(default_factory=dict)
     merge_suggestions: list[list[str]] = field(default_factory=list)
+    tag_kinds: dict[str, str] = field(default_factory=dict)  # casefolded name -> kind for new tags
 
 
 @dataclass
@@ -244,12 +246,17 @@ def _assign_names(items: list[PlannedItem], lib: Library | None) -> None:
             item.sidecar_target_rel = stem + exts[-1]
 
 
-def plan_import(dump: Path, lib: Library | None, cfg: ImportConfig) -> ImportPlan:
-    """Work out everything an import would do. Reads only."""
+def plan_import(
+    dump: Path, lib: Library | None, cfg: ImportConfig, *, stage: Callable[[str], None] | None = None
+) -> ImportPlan:
+    """Work out everything an import would do. Reads only. ``stage`` hears what it is doing."""
+    say = stage or (lambda _text: None)
+    say("Looking through the folder")
     scanned = scan(dump)
     dump = fileops.plain_path(fileops.long_path(dump))
     ignore = lib.tag_ignore() if lib else cfg.tag_ignore
 
+    say(f"Reading dates of {len(scanned.files):,} files")
     metas = read_metadata(
         [(f.path, f.kind, scanned.sidecars.get(f.path)) for f in scanned.files], cfg
     )
@@ -267,37 +274,46 @@ def plan_import(dump: Path, lib: Library | None, cfg: ImportConfig) -> ImportPla
             )
         )
 
+    say("Finding duplicates")
     items, duplicates = _find_duplicates(items, lib, cfg)
     _pair_raws(items)
     _assign_names(items, lib)
-    for dup in duplicates:
-        if dup.kept:
-            dup.duplicate_of = dup.kept.target_rel
-
-    items.sort(key=lambda i: (i.date.taken_at is None, i.date.taken_at or datetime.min, i.target_rel))
-
-    counts: dict[str, list] = {}
-    for i in items:
-        for t in i.tags:
-            entry = counts.setdefault(t.casefold(), [t, 0])
-            entry[1] += 1
-    tag_counts = {name: n for name, n in sorted(counts.values(), key=lambda e: (-e[1], e[0].casefold()))}
-    names = list(tag_counts)
-    if lib:
-        names += [r[0] for r in lib.conn.execute("SELECT name FROM tags ORDER BY name")]
-    planned = {n.casefold() for n in tag_counts}
-    merges = [g for g in suggest_merges(names) if any(n.casefold() in planned for n in g)]
-
-    return ImportPlan(
+    plan = ImportPlan(
         dump=dump,
         library_root=lib.root if lib else None,
         items=items,
         duplicates=duplicates,
         junk=scanned.junk,
         unsupported=scanned.unsupported,
-        tag_counts=tag_counts,
-        merge_suggestions=merges,
     )
+    finish_names(plan, lib, assign=False)
+    count_tags(plan, lib)
+    return plan
+
+
+def finish_names(plan: ImportPlan, lib: Library | None, *, assign: bool = True) -> None:
+    """(Re)assign library names after dates changed, and sort the plan by date."""
+    if assign:
+        _assign_names(plan.items, lib)
+    for dup in plan.duplicates:
+        if dup.kept:
+            dup.duplicate_of = dup.kept.target_rel
+    plan.items.sort(key=lambda i: (i.date.taken_at is None, i.date.taken_at or datetime.min, i.target_rel))
+
+
+def count_tags(plan: ImportPlan, lib: Library | None) -> None:
+    """Fill ``tag_counts`` (most used first) and ``merge_suggestions`` from the items' tags."""
+    counts: dict[str, list] = {}
+    for i in plan.items:
+        for t in i.tags:
+            entry = counts.setdefault(t.casefold(), [t, 0])
+            entry[1] += 1
+    plan.tag_counts = {name: n for name, n in sorted(counts.values(), key=lambda e: (-e[1], e[0].casefold()))}
+    names = list(plan.tag_counts)
+    if lib:
+        names += [r[0] for r in lib.conn.execute("SELECT name FROM tags ORDER BY name")]
+    planned = {n.casefold() for n in plan.tag_counts}
+    plan.merge_suggestions = [g for g in suggest_merges(names) if any(n.casefold() in planned for n in g)]
 
 
 # ====================================================================== report
@@ -417,8 +433,14 @@ def _logged_move(
     return move_id
 
 
+def _add_folder_tags(conn: sqlite3.Connection, item_id: int, tags: list[str], kinds: dict[str, str], import_id: int) -> None:
+    for t in tags:
+        _add_tags(conn, item_id, [t], "folder", kinds.get(t.casefold(), "other"), import_id)
+
+
 def _import_one(
-    lib: Library, import_id: int, item: PlannedItem, paired_raw_id: int | None, errors: list[str]
+    lib: Library, import_id: int, item: PlannedItem, paired_raw_id: int | None, errors: list[str],
+    kinds: dict[str, str] | None = None,
 ) -> int | None:
     f = item.file
     assert item.sha1
@@ -452,7 +474,7 @@ def _import_one(
             import_id,
         ),
     ).lastrowid
-    _add_tags(conn, item_id, item.tags, "folder", "other", import_id)
+    _add_folder_tags(conn, item_id, item.tags, kinds or {}, import_id)
     if item.source:
         _add_tags(conn, item_id, [item.source], "auto", "source", import_id)
     conn.commit()  # move marked done + item recorded, atomically
@@ -520,7 +542,8 @@ def execute_plan(
                 break
             raw_id = None
             for item in unit:
-                item_id = _import_one(lib, import_id, item, raw_id if item is unit[-1] else None, result.errors)
+                item_id = _import_one(lib, import_id, item, raw_id if item is unit[-1] else None, result.errors,
+                                      plan.tag_kinds)
                 done += 1
                 if item_id is None:
                     continue
@@ -553,7 +576,7 @@ def execute_plan(
             target = _duplicate_target(plan.dump, dup.file.relpath)
             if _logged_move(lib, import_id, dup.file.path, target, dup.file.size, dup.sha1, result.errors) is None:
                 continue
-            _add_tags(lib.conn, row[0], dup.tags, "folder", "other", import_id)
+            _add_folder_tags(lib.conn, row[0], dup.tags, plan.tag_kinds, import_id)
             lib.conn.commit()
             result.duplicates_moved += 1
             touched_dirs.add(dup.file.path.parent)

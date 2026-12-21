@@ -3,7 +3,7 @@
 A local Windows desktop app that turns ~196 GB of unsorted family photos and videos into one searchable, tagged library, with backups on two external drives. **No cloud, ever.**
 
 - Design spec (living doc): https://claude.ai/artifact/QMmht2CdfTh5nmTXHGq1Fd
-- UI mockups: https://claude.ai/artifact/XE2355CBdCrW9Ahauy16kU
+- UI mockups: https://claude.ai/artifact/NZikKEWkKGo7xY21q93BxZ
 
 ---
 
@@ -197,11 +197,64 @@ vendor/        # exiftool.exe, ffmpeg.exe (git-ignored, with a download script)
 3. **Tags, albums, search:** tag editor, bulk tagging, rename/merge, albums, combined search, saved searches.
 4. **Backup:** drive IDs, sync, verify, `_Removed\`, video offload, drive-plugged-in prompt.
 5. **Polish and package:** import screen in the UI, settings, PyInstaller build.
+6. **Print queue:** pick photos for lab prints, export them to one folder, and track what has been printed (see §13).
 
 v2: offline face grouping, XMP write-back, near-duplicate detection (burst shots), a map view if GPS exists.
 
 ## 12. Open question
 - Has the a6100 clock always been set to India time? The import report should flag suspicious offsets (step 5.6), so this can be answered from real data.
+
+## 13. Milestone 6 — Print queue (lab prints for albums)
+
+Goal: pick photos for albums, copy them into one folder for the lab, and remember what has been printed. The print size is chosen at the lab, not in the app.
+
+### Print state (per item)
+| State | Meaning | Set by |
+|---|---|---|
+| `none` | Never queued | default |
+| `queued` | Picked for printing | **P** key / *Add to print* |
+| `exported` | Copied to the To Be Printed folder | *Export* |
+| `printed` | Prints collected | *Mark exported as printed* |
+
+- Re-adding a printed photo shows "Printed on <date>. Add again?" It is allowed, for extra copies.
+- Videos can't be queued.
+
+### Selecting
+- **P** toggles the current or selected photos in the queue (grid, viewer, pick mode).
+- A printer badge on tiles: outline = queued, filled = printed.
+- **Pick mode**: full screen, keyboard only (P = add, ←/→ = next/prev, Esc = exit).
+- Filters: *Not printed yet*, *In queue*, *Printed*. Combine them with the year filter to work year by year.
+
+### Print queue page (sidebar item, with count)
+- Queued photos, with a warning on low-resolution ones (long side under 1200 px, typically old WhatsApp images).
+- *Export* button.
+- *Mark exported as printed* button (shown when any photos are exported).
+
+### Export
+The destination is a setting (default `<library>\To Be Printed\`), one flat folder:
+```
+To Be Printed\
+  20191027_183205.jpg
+  20191027_184501.jpg
+  20210304_WA0012.jpg
+```
+- Copies only; originals are never touched.
+- Each file: JPEG quality 95, sRGB, rotation applied to the pixels (lab machines may ignore the rotation tag), HEIC/RAW converted. No cropping.
+- Exported photos move from `queued` to `exported`, and the queue empties.
+- A new export adds to the same folder.
+
+### After the lab
+- *Mark exported as printed* → all `exported` photos become `printed`, with `printed_at` = today.
+- Then offer to empty the To Be Printed folder. It holds copies only, but ask first.
+
+### Database
+- `print_items(id, item_id, status, added_at, exported_at, printed_at, export_path)`: one row per time a photo is printed, so reprints keep their own history. `export_path` is the file name written in the To Be Printed folder; emptying the folder deletes only those files.
+
+### Tests
+- Queue → export → mark printed → re-add shows the warning.
+- Rotation applied; HEIC and RAW converted to JPEG; sRGB output.
+- Originals unchanged after export (hash before == hash after).
+- Videos rejected.
 
 ## Working conventions
 - Windows 11 is the target; use `pathlib` everywhere and handle long paths and non-ASCII (Marathi) folder names.

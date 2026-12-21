@@ -19,10 +19,12 @@ ApplicationWindow {
     palette.window: Theme.bg
     palette.windowText: Theme.text
 
-    // timeline | videos | albums | people | places | tags | backup
+    // timeline | videos | albums | people | places | tags | backup | import | prints
     property string section: "timeline"
     // index into library.items while the viewer is open, else -1
     property int viewerIndex: -1
+    // index into library.items while pick mode (full-screen print picking) is open, else -1
+    property int pickIndex: -1
 
     readonly property bool onTimeline: section === "timeline" || section === "videos"
     readonly property bool onAlbums: section === "albums" || section === "people" || section === "places"
@@ -34,6 +36,16 @@ ApplicationWindow {
         viewerIndex = -1
         timelinePage.reveal(back)
     }
+    function openPick(index) {
+        if (section !== "timeline" && section !== "videos") selectSection("timeline")
+        pickIndex = Math.max(0, index)
+    }
+    function closePick() {
+        var back = pickIndex
+        pickIndex = -1
+        timelinePage.reveal(back)
+    }
+    function showToast(text) { toast.text = text; toast.opacity = 1; toastTimer.restart() }
     function selectSection(name) {
         if (name === "videos") library.kind = "video"
         else if (name === "timeline" && section === "videos") library.kind = "all"
@@ -46,7 +58,7 @@ ApplicationWindow {
     RowLayout {
         anchors.fill: parent
         spacing: 0
-        visible: win.viewerIndex < 0
+        visible: win.viewerIndex < 0 && win.pickIndex < 0
 
         Sidebar {
             Layout.fillHeight: true
@@ -65,6 +77,7 @@ ApplicationWindow {
             onOpen: (index) => win.openViewer(index)
             onAddTags: bulkTag.open()
             onAddToAlbum: albumPicker.open()
+            onPick: (index) => win.openPick(index)
         }
 
         AlbumsPage {
@@ -93,6 +106,25 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: win.section === "backup"
+        }
+
+        PrintQueuePage {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: win.section === "prints"
+            onPick: { win.selectSection("timeline"); win.openPick(timelinePage.firstVisibleItem()) }
+            onOpenItem: (itemId) => {
+                var i = library.indexOfItem(itemId)
+                if (i < 0) { library.clearSearch(); i = library.indexOfItem(itemId) }
+                if (i >= 0) win.openViewer(i)
+            }
+        }
+
+        ImportPage {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: win.section === "import"
+            onShowTimeline: win.selectSection("timeline")
         }
     }
 
@@ -134,6 +166,43 @@ ApplicationWindow {
         onAccepted: { backup.syncNow(targetId); win.selectSection("backup") }
     }
 
+    // Print queue (CLAUDE.md §13): "Printed on <date>. Add again?" and short notices.
+    Connections {
+        target: library
+        function onPrintAgainAsked(ids, question) {
+            printAgain.ids = ids
+            printAgain.question = question
+            printAgain.open()
+        }
+        function onPrintNotice(text) { win.showToast(text) }
+    }
+    Dialog {
+        id: printAgain
+        objectName: "printAgain"
+        property var ids: []
+        property string question: ""
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: 440
+        title: "Already printed"
+        Label {
+            width: printAgain.availableWidth
+            wrapMode: Text.WordWrap
+            text: printAgain.question + " Extra copies are fine; each print is remembered."
+        }
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.6) }
+        topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+        background: Rectangle { color: Theme.field; radius: 8; border.color: "#3d3d3d" }
+        footer: DialogButtonBox {
+            FlatButton { variant: "accent"; text: "Add again"; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+            FlatButton { variant: "field"; text: "Cancel"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+        }
+        onAccepted: library.printAgain(ids)
+        // give the keyboard back to pick mode / the viewer
+        onClosed: if (pickLoader.item) pickLoader.item.forceActiveFocus(); else if (viewerLoader.item) viewerLoader.item.forceActiveFocus()
+    }
+
     BulkTagPopup { id: bulkTag; objectName: "bulkTag" }
     AlbumPickerPopup { id: albumPicker; objectName: "albumPicker" }
 
@@ -142,6 +211,12 @@ ApplicationWindow {
         sequence: "T"
         enabled: win.onTimeline && win.viewerIndex < 0 && library.selectedCount > 0 && !win.typing
         onActivated: bulkTag.open()
+    }
+    // P: add the selection (or the photo under the mouse) to the print queue, or take it out
+    Shortcut {
+        sequence: "P"
+        enabled: win.onTimeline && win.viewerIndex < 0 && win.pickIndex < 0 && !win.typing
+        onActivated: timelinePage.togglePrint()
     }
     Shortcut {
         sequences: [StandardKey.SelectAll]
@@ -155,6 +230,18 @@ ApplicationWindow {
     }
 
     Loader {
+        id: pickLoader
+        anchors.fill: parent
+        active: win.pickIndex >= 0
+        sourceComponent: PickPage {
+            index: win.pickIndex
+            onIndexChanged: win.pickIndex = index
+            onClosed: win.closePick()
+        }
+    }
+
+    Loader {
+        id: viewerLoader
         anchors.fill: parent
         active: win.viewerIndex >= 0
         sourceComponent: ViewerPage {
@@ -162,5 +249,28 @@ ApplicationWindow {
             onIndexChanged: win.viewerIndex = index
             onClosed: win.closeViewer()
         }
+    }
+
+    // Toast: short notices (print queue changes)
+    Rectangle {
+        id: toast
+        objectName: "toast"
+        property alias text: toastLabel.text
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 84
+        width: toastLabel.implicitWidth + 32
+        height: 40
+        radius: 8
+        color: "#2c2c2c"
+        border.color: "#3d3d3d"
+        opacity: 0
+        visible: opacity > 0
+        z: 10
+        Behavior on opacity { NumberAnimation { duration: 150 } }
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: toastLabel.text
+        Label { id: toastLabel; anchors.centerIn: parent; color: Theme.text }
+        Timer { id: toastTimer; interval: 2500; onTriggered: toast.opacity = 0 }
     }
 }

@@ -10,6 +10,23 @@ Item {
     signal open(int index)
     signal addTags()
     signal addToAlbum()
+    signal pick(int index)  // full-screen pick mode for prints, starting at an item
+    // the tile under the mouse (P with nothing selected acts on it), else -1
+    property int hoverIndex: -1
+
+    // P: the selection, else the photo under the mouse
+    function togglePrint() {
+        if (library.selectedCount > 0) library.togglePrint(-1)
+        else if (hoverIndex >= 0) library.togglePrint(hoverIndex)
+    }
+    // the first item on screen, for starting pick mode where the user is looking
+    function firstVisibleItem() {
+        for (var y = grid.contentY + 10; y < grid.contentY + grid.height; y += 40) {
+            var first = library.firstItemInRow(grid.indexAt(10, y))
+            if (first >= 0) return first
+        }
+        return 0
+    }
 
     function focusSearch() { search.focusInput() }
 
@@ -121,6 +138,16 @@ Item {
                             }
                         }
                     }
+                }
+
+                FlatButton {
+                    objectName: "pickButton"
+                    variant: "field"
+                    iconPath: Icons.printer
+                    text: "Pick prints"
+                    tip: "Full screen, keyboard only: P adds to the print queue, arrows move, Esc exits"
+                    enabled: library.count > 0
+                    onClicked: page.pick(page.firstVisibleItem())
                 }
 
                 FlatButton {
@@ -264,6 +291,10 @@ Item {
                                     size: grid.tileSize
                                     onOpen: (index) => page.open(index)
                                     onToggle: (index) => library.toggleSelected(index)
+                                    onHover: (index, on) => {
+                                        if (on) page.hoverIndex = index
+                                        else if (page.hoverIndex === index) page.hoverIndex = -1
+                                    }
                                 }
                             }
                         }
@@ -307,6 +338,7 @@ Item {
                         }
                         FlatButton { variant: "accent"; text: "Add tags"; implicitHeight: 32; tip: "Add tags (T)"; onClicked: page.addTags() }
                         FlatButton { text: "Add to album"; implicitHeight: 32; onClicked: page.addToAlbum() }
+                        FlatButton { text: "Add to print"; implicitHeight: 32; tip: "Add to the print queue, or take out if all are in it (P)"; onClicked: library.togglePrint(-1) }
                         FlatButton { text: "Show in folder"; implicitHeight: 32; onClicked: library.showInFolder(-1) }
                         FlatButton { text: "Clear"; implicitHeight: 32; onClicked: library.clearSelection() }
                     }

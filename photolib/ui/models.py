@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -24,7 +25,7 @@ from PySide6.QtCore import (
     Slot,
 )
 
-from photolib.core import browse, saved, tagging
+from photolib.core import browse, printing, saved, tagging
 from photolib.core.browse import BrowseFilter, GridItem, GridRow
 from photolib.core.db import Library
 from photolib.core.fileops import long_path
@@ -164,6 +165,9 @@ class LibraryController(QObject):
     savedChanged = Signal()
     albumsFilterChanged = Signal()
     ignoreChanged = Signal()
+    printsChanged = Signal()  # something was queued, exported or printed
+    printNotice = Signal(str)  # short message for a toast
+    printAgainAsked = Signal("QVariantList", str)  # item ids, "Printed on <date>. Add again?"
 
     def __init__(self, lib: Library, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -260,6 +264,7 @@ class LibraryController(QObject):
             "onLaptop": it.on_laptop,
             "hasRaw": it.has_raw,
             "selected": it.id in self._selected,
+            "print": it.print_state,
         }
 
     # ----------------------------------------------------------- timeline properties
@@ -476,7 +481,21 @@ class LibraryController(QObject):
 
     def _get_extra_filters(self) -> int:
         f = self._filter
-        return sum(bool(x) for x in (f.year, f.date_from or f.date_to, f.untagged))
+        return sum(bool(x) for x in (f.year, f.date_from or f.date_to, f.untagged, f.printing))
+
+    def _get_print_filter(self) -> str:
+        return self._filter.printing
+
+    def _set_print_filter(self, value: str) -> None:
+        if value in browse.PRINT_FILTERS:
+            self._set_filter(self._filter.with_(printing=value))
+
+    printFilter = Property(str, _get_print_filter, _set_print_filter, notify=changed)
+
+    def _get_print_filter_options(self) -> list:
+        return [{"key": k, "label": browse.PRINT_FILTER_LABELS[k]} for k in browse.PRINT_FILTERS]
+
+    printFilterOptions = Property("QVariantList", _get_print_filter_options, constant=True)
 
     extraFilterCount = Property(int, _get_extra_filters, notify=changed)
 
@@ -719,8 +738,17 @@ class LibraryController(QObject):
         return -1
 
     @Slot(int, result=int)
+    def firstItemInRow(self, row: int) -> int:
+        rows = self._timeline.rows()
+        return rows[row].start if 0 <= row < len(rows) and rows[row].kind == "tiles" else -1
+
+    @Slot(int, result=int)
     def indexOfItem(self, item_id: int) -> int:
         return self._index_by_id.get(item_id, -1)
+
+    @Slot(int, result=str)
+    def kindAt(self, index: int) -> str:
+        return self._items[index].kind if 0 <= index < len(self._items) else ""
 
     @Slot(int, result=int)
     def itemIdAt(self, index: int) -> int:
@@ -732,7 +760,81 @@ class LibraryController(QObject):
             return {}
         d = browse.item_details(self._lib.conn, self._items[index].id)
         d["onDrive"] = bool(not d.get("onLaptop") and self._drive_copy(d["relPath"]))
+        status, printed = printing.state(self._lib.conn, d["id"])
+        d["printState"] = status
+        day = printing.format_day(printed)
+        text = {
+            "none": "Not printed" if d["kind"] != "video" else "",
+            "queued": "In the print queue",
+            "exported": "Exported, waiting for the lab",
+            "printed": f"Printed on {day}",
+        }[status]
+        if printed and status in ("queued", "exported"):
+            text += f" (printed before on {day})"
+        d["printText"] = text
         return d
+
+    # ----------------------------------------------------------- print queue (CLAUDE.md §13)
+
+    def _get_print_queue_count(self) -> int:
+        return printing.queued_count(self._lib.conn)
+
+    printQueueCount = Property(int, _get_print_queue_count, notify=printsChanged)
+
+    @Slot(int)
+    def togglePrint(self, index: int) -> None:
+        """The P key: the item at ``index``, or the selection when ``index`` < 0."""
+        if index < 0:
+            ids = self._selected_ids()
+        elif 0 <= index < len(self._items):
+            ids = [self._items[index].id]
+        else:
+            ids = []
+        if not ids:
+            return
+        result = printing.toggle(self._lib.conn, ids)
+        self.refresh_print_states()
+        self._notify_print(result)
+        if result.printed_before:
+            self.printAgainAsked.emit(list(result.printed_before), result.question)
+
+    @Slot("QVariantList")
+    def printAgain(self, item_ids: list) -> None:
+        """Yes to "Printed on <date>. Add again?": queue extra copies."""
+        result = printing.queue(self._lib.conn, [int(i) for i in item_ids], again=True)
+        self.refresh_print_states()
+        self._notify_print(result)
+
+    def _notify_print(self, r: printing.QueueResult) -> None:
+        parts = []
+        if r.added:
+            parts.append("Added to the print queue" if len(r.added) == 1
+                         else f"Added {len(r.added)} photos to the print queue")
+        if r.removed:
+            parts.append("Removed from the print queue" if len(r.removed) == 1
+                         else f"Removed {len(r.removed)} photos from the print queue")
+        if r.exported:
+            parts.append("Already exported for the lab" if len(r.exported) == 1
+                         else f"{len(r.exported)} already exported for the lab")
+        if r.videos:
+            parts.append("Videos can't be printed")
+        if parts:
+            self.printNotice.emit(" · ".join(parts))
+
+    def refresh_print_states(self) -> None:
+        """Re-read every item's print badge and update the tiles in place (keeps the scroll)."""
+        states = dict(self._lib.conn.execute(
+            "SELECT item_id, CASE WHEN SUM(status <> 'printed') > 0 THEN 'queued' ELSE 'printed' END "
+            "FROM print_items GROUP BY item_id"))
+        changed = set()
+        for n, it in enumerate(self._items):
+            state = states.get(it.id, "")
+            if state != it.print_state:
+                self._items[n] = replace(it, print_state=state)
+                changed.add(n)
+        if changed:
+            self._timeline.refresh_items(changed)
+        self.printsChanged.emit()
 
     @Slot(int, result=QUrl)
     def videoUrl(self, index: int) -> QUrl:

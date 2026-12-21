@@ -14,6 +14,23 @@ Item {
         onAccepted: page.addError = backup.addDrive(selectedFolder.toString(), "")
     }
     property string addError: ""
+    property string settingsError: ""
+
+    FolderDialog {
+        id: dumpDialog
+        title: "Choose the dump folder (where you drop folders to import)"
+        onAccepted: page.settingsError = importer.setDumpPath(selectedFolder.toString())
+    }
+    FolderDialog {
+        id: libraryDialog
+        title: "Choose a library folder"
+        onAccepted: page.settingsError = appSettings.chooseLibrary(selectedFolder.toString())
+    }
+    FolderDialog {
+        id: printDialog
+        title: "Choose the folder for lab prints"
+        onAccepted: page.settingsError = prints.setPrintFolder(selectedFolder.toString())
+    }
 
     ScrollView {
         id: scroller
@@ -33,7 +50,7 @@ Item {
                 Layout.bottomMargin: 32
                 spacing: 16
 
-                Label { text: "Backup"; font.pixelSize: 28; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
+                Label { text: "Backup and settings"; font.pixelSize: 28; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
                 Label {
                     Layout.fillWidth: true
                     Layout.maximumWidth: 760
@@ -246,11 +263,42 @@ Item {
 
                 // ------------------------------------------------ settings
                 Rectangle { Layout.fillWidth: true; Layout.topMargin: 16; height: 1; color: Theme.border }
-                Label { text: "Library"; font.pixelSize: 20; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
-                RowLayout {
-                    spacing: 12
+                Label { text: "Settings"; font.pixelSize: 20; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
+                GridLayout {
+                    columns: 3
+                    columnSpacing: 16
+                    rowSpacing: 10
+                    Label { text: "Library"; font.pixelSize: 13; color: Theme.textDim }
                     Label { text: library.libraryRoot; font.pixelSize: 13 }
-                    FlatButton { variant: "field"; text: "Open folder"; onClicked: Qt.openUrlExternally("file:///" + library.libraryRoot.replace(/\\/g, "/")) }
+                    RowLayout {
+                        spacing: 8
+                        FlatButton { variant: "field"; text: "Open folder"; onClicked: Qt.openUrlExternally("file:///" + library.libraryRoot.replace(/\\/g, "/")) }
+                        FlatButton { variant: "field"; text: "Use another library…"; onClicked: libraryDialog.open() }
+                    }
+                    Label { text: "Dump folder"; font.pixelSize: 13; color: Theme.textDim }
+                    Label { text: importer.dumpPath; font.pixelSize: 13 }
+                    FlatButton { variant: "field"; text: "Change…"; onClicked: dumpDialog.open() }
+                    Label { text: "Print folder"; font.pixelSize: 13; color: Theme.textDim }
+                    Label { text: prints.printFolder; font.pixelSize: 13 }
+                    RowLayout {
+                        spacing: 8
+                        FlatButton { variant: "field"; text: "Change…"; onClicked: printDialog.open() }
+                        FlatButton {
+                            visible: !prints.printFolderIsDefault
+                            variant: "field"; text: "Use default"
+                            onClicked: page.settingsError = prints.setPrintFolder("")
+                        }
+                    }
+                }
+                Label {
+                    visible: appSettings.restartNeeded
+                    text: "Restart the app to open " + appSettings.nextLibrary + "."
+                    color: Theme.warn
+                }
+                Label {
+                    visible: page.settingsError !== ""
+                    text: page.settingsError
+                    color: Theme.warn
                 }
 
                 Label {

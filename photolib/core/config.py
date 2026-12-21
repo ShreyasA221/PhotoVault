@@ -14,6 +14,7 @@ JUNK_FILES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
 JUNK_DIRS = frozenset({".trashes", ".thumbnails"})
 
 DUPLICATES_DIR = "_duplicates"
+DUMP_DIR = "_Dump"
 LIBRARY_DIR = "Library"
 UNDATED_DIR = "Undated"
 APP_DIR = ".photoapp"

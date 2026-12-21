@@ -6,9 +6,9 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from photolib.core.config import APP_DIR, DB_NAME, DEFAULT_TAG_IGNORE, LIBRARY_DIR
+from photolib.core.config import APP_DIR, DB_NAME, DEFAULT_TAG_IGNORE, DUMP_DIR, LIBRARY_DIR
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -103,6 +103,19 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS tag_ignore (
     name TEXT PRIMARY KEY COLLATE NOCASE
 );
+""" + """
+-- added in schema version 2 (milestone 6, print queue)
+CREATE TABLE IF NOT EXISTS print_items (
+    id          INTEGER PRIMARY KEY,
+    item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    status      TEXT NOT NULL CHECK (status IN ('queued', 'exported', 'printed')),
+    added_at    TEXT NOT NULL,
+    exported_at TEXT,
+    printed_at  TEXT,
+    export_path TEXT   -- file name in the To Be Printed folder (only these copies are ever removed)
+);
+CREATE INDEX IF NOT EXISTS print_items_item ON print_items(item_id);
+CREATE INDEX IF NOT EXISTS print_items_status ON print_items(status);
 """
 
 
@@ -130,7 +143,8 @@ class Library:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")  # an undo log must survive a power cut
-        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
             conn.executescript(SCHEMA)
             conn.executemany(
                 "INSERT OR IGNORE INTO tag_ignore(name) VALUES (?)",
@@ -138,7 +152,24 @@ class Library:
             )
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
+        elif version < SCHEMA_VERSION:
+            conn.executescript(SCHEMA)  # every statement is CREATE ... IF NOT EXISTS: adds what is new
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            conn.commit()
         return cls(root, conn)
+
+    def setting(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row and row[0] is not None else default
+
+    def set_setting(self, key: str, value: str | None) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (key, value))
+        self.conn.commit()
+
+    @property
+    def dump_dir(self) -> Path:
+        """Where the user drops folders to import (Settings); ``<library>\\_Dump`` by default."""
+        return Path(self.setting("dump_path") or self.root / DUMP_DIR)
 
     def tag_ignore(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT name FROM tag_ignore ORDER BY name")]

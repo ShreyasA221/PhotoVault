@@ -24,6 +24,14 @@ Rectangle {
         NavItem { text: "People"; iconPath: Icons.people; active: root.section === "people"; onClicked: root.navigate("people") }
         NavItem { text: "Places"; iconPath: Icons.places; active: root.section === "places"; onClicked: root.navigate("places") }
         NavItem { text: "Videos"; iconPath: Icons.videos; active: root.section === "videos"; onClicked: root.navigate("videos") }
+        NavItem {
+            text: "Print queue"
+            iconPath: Icons.printer
+            active: root.section === "prints"
+            badge: library.printQueueCount
+            Accessible.name: "Print queue, " + library.printQueueCount + " photos"
+            onClicked: root.navigate("prints")
+        }
 
         Label {
             Layout.topMargin: 20
@@ -76,10 +84,11 @@ Rectangle {
             Layout.fillWidth: true
             implicitHeight: 40
             variant: "accent"
-            text: "Import from dump"
+            text: importer.busy && importer.step === "moving" ? "Importing…" : "Import from dump"
             iconPath: Icons.importIcon
-            enabled: false
-            tip: "The import screen comes in milestone 5. For now use: photolib import <dump> --library <root>"
+            tip: importer.dumpEntries > 0 ? "Photos and videos are waiting in " + importer.dumpPath
+                                          : "Drop folders into " + importer.dumpPath + ", then import them"
+            onClicked: { importer.refreshDump(); root.navigate("import") }
         }
 
         // Backup status card: click for the Backup page

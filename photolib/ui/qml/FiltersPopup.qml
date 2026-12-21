@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Year, date range and "untagged only" filters for the timeline search.
+// Year, date range, print status and "untagged only" filters for the timeline search.
 Popup {
     id: popup
     width: 320
@@ -55,6 +55,16 @@ Popup {
             font.pixelSize: 12
         }
         FlatButton { variant: "field"; text: "Apply dates"; onClicked: popup.applyDates() }
+
+        Label { text: "Prints"; font.pixelSize: 13; font.weight: Font.DemiBold }
+        ComboBox {
+            Layout.fillWidth: true
+            Accessible.name: "Print status"
+            model: library.printFilterOptions
+            textRole: "label"
+            currentIndex: library.printFilterOptions.findIndex(o => o.key === library.printFilter)
+            onActivated: (index) => library.printFilter = library.printFilterOptions[index].key
+        }
 
         CheckBox {
             text: "Untagged only"

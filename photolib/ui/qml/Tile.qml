@@ -10,11 +10,13 @@ Item {
     property real size: 150
     signal open(int index)
     signal toggle(int index)
+    signal hover(int index, bool on)
 
     width: size
     height: size
     Accessible.role: Accessible.Graphic
-    Accessible.name: (tile.video ? "Video " : "Photo ") + (tile.selected ? "(selected)" : "")
+    Accessible.name: (tile.video ? "Video " : "Photo ") + (tile.selected ? "(selected) " : "")
+                     + (tile.print === "queued" ? "(in print queue)" : tile.print === "printed" ? "(printed)" : "")
 
     Rectangle {
         anchors.fill: parent
@@ -48,6 +50,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onContainsMouseChanged: root.hover(root.tile.index, containsMouse)
         onClicked: (mouse) => {
             if ((mouse.modifiers & Qt.ControlModifier) || library.selectedCount > 0)
                 root.toggle(root.tile.index)
@@ -113,6 +116,26 @@ Item {
             Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.play; filled: true; color: "white"; size: 11 }
             Label { text: root.tile.duration || ""; font.pixelSize: 11; color: "white" }
         }
+    }
+
+    // Print badge (CLAUDE.md §13): outline = in the queue, filled = printed
+    Rectangle {
+        objectName: "printBadge"
+        visible: root.tile.print === "queued" || root.tile.print === "printed"
+        anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 6
+        width: 22; height: 22; radius: 4
+        color: Qt.rgba(0, 0, 0, 0.6)
+        Icon {
+            anchors.centerIn: parent
+            path: root.tile.print === "printed" ? Icons.printerFilled : Icons.printer
+            filled: root.tile.print === "printed"
+            color: root.tile.print === "printed" ? "white" : Theme.accent
+            size: 15
+            strokeWidth: 1.8
+        }
+        ToolTip.visible: printHover.hovered
+        ToolTip.text: root.tile.print === "printed" ? "Printed" : "In the print queue (P to remove)"
+        HoverHandler { id: printHover }
     }
 
     // Only on the backup drives (offloaded video)

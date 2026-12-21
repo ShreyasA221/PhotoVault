@@ -35,6 +35,11 @@ Rectangle {
         target: backup
         function onDrivesChanged() { if (viewer.isVideo && !viewer.info.onLaptop) viewer.refresh() }
     }
+    Connections {
+        target: library
+        function onPrintsChanged() { viewer.refresh() }
+    }
+    readonly property bool inQueue: info.printState === "queued" || info.printState === "exported"
 
     onIndexChanged: { refresh(); strip.positionViewAtIndex(index, ListView.Center) }
     Component.onCompleted: { refresh(); strip.positionViewAtIndex(index, ListView.Center); forceActiveFocus() }
@@ -45,6 +50,7 @@ Rectangle {
         else if (event.key === Qt.Key_Right) { go(index + 1); event.accepted = true }
         else if (event.key === Qt.Key_Escape) { closed(); event.accepted = true }
         else if (event.key === Qt.Key_I) { showInfo = !showInfo; event.accepted = true }
+        else if (event.key === Qt.Key_P) { library.togglePrint(index); event.accepted = true }
         else if (event.key === Qt.Key_Space && videoLoader.item) { videoLoader.item.toggle(); event.accepted = true }
     }
 
@@ -66,6 +72,14 @@ Rectangle {
                 Label { text: viewer.info.filename || ""; font.pixelSize: 14; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
                 Label { text: viewer.info.takenShort || ""; font.pixelSize: 12; color: Theme.textDim }
                 Item { Layout.fillWidth: true }
+                FlatButton {
+                    objectName: "viewerPrint"
+                    visible: !viewer.isVideo
+                    iconPath: Icons.printer; implicitWidth: 36; implicitHeight: 36
+                    checkedLook: viewer.inQueue
+                    tip: viewer.inQueue ? "Take out of the print queue (P)" : "Add to the print queue (P)"
+                    onClicked: library.togglePrint(viewer.index)
+                }
                 FlatButton { iconPath: Icons.folder; implicitWidth: 36; implicitHeight: 36; tip: "Show in folder"; onClicked: library.showInFolder(viewer.index) }
                 FlatButton {
                     iconPath: Icons.info; implicitWidth: 36; implicitHeight: 36
@@ -364,6 +378,35 @@ Rectangle {
                                         wrapMode: Text.WrapAnywhere
                                     }
                                 }
+                            }
+                        }
+
+                        // Print (CLAUDE.md §13)
+                        Rectangle { visible: !viewer.isVideo; Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20; height: 1; color: Theme.borderSoft }
+                        ColumnLayout {
+                            visible: !viewer.isVideo
+                            Layout.fillWidth: true
+                            Layout.margins: 20
+                            Layout.topMargin: 16
+                            spacing: 10
+                            Label { text: "Prints"; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.textMuted }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Icon {
+                                    path: viewer.info.printState === "printed" ? Icons.printerFilled : Icons.printer
+                                    filled: viewer.info.printState === "printed"
+                                    color: viewer.inQueue ? Theme.accent : Theme.textDim
+                                    size: 16
+                                }
+                                Label { objectName: "printText"; Layout.fillWidth: true; text: viewer.info.printText || ""; font.pixelSize: 13; wrapMode: Text.WordWrap }
+                            }
+                            FlatButton {
+                                variant: "field"
+                                visible: viewer.info.printState !== "exported"
+                                text: viewer.info.printState === "queued" ? "Take out of print queue" : "Add to print queue"
+                                tip: "P"
+                                onClicked: library.togglePrint(viewer.index)
                             }
                         }
 
