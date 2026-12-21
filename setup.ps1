@@ -81,14 +81,29 @@ if ($missingTools) {
     Write-Host ("Missing: " + ($missingTools -join ", ") + ". " + $why) -ForegroundColor Yellow
 }
 
-# 5. Check the setup by running the tests (needs the dev packages).
+# 5. Check the setup by running the tests (needs the dev packages). Everything is installed by
+#    now; a failing test is reported (full output in setup-tests.log) but does not undo that.
+$testsFailed = $false
 if (-not $RunOnly -and -not $SkipTests) {
-    Write-Host "Running tests ..."
-    & $venvPython -m pytest -q
-    if ($LASTEXITCODE -ne 0) { throw "Tests failed: the setup is incomplete" }
+    Write-Host "Running tests (full output in setup-tests.log) ..."
+    $log = Join-Path $PSScriptRoot "setup-tests.log"
+    $env:PYTHONIOENCODING = "utf-8"
+    $ErrorActionPreference = "Continue"   # pytest's stderr must not stop the script (PS 5.1)
+    & $venvPython -m pytest -q -rfE --tb=short -p no:cacheprovider 2>&1 |
+        ForEach-Object { "$_" } | Tee-Object -FilePath $log | Select-Object -Last 40
+    $testExit = $LASTEXITCODE
+    $ErrorActionPreference = "Stop"
+    if ($testExit -ne 0) {
+        $testsFailed = $true
+        Write-Host ""
+        Write-Host "Some tests failed (lines starting FAILED / ERROR above)." -ForegroundColor Yellow
+        Write-Host "Everything is installed; send setup-tests.log to get this looked at." -ForegroundColor Yellow
+    }
 }
 
 Write-Host ""
-Write-Host "Done. Try:" -ForegroundColor Green
+if ($testsFailed) { Write-Host "Installed, but some tests failed (see above). Try:" -ForegroundColor Yellow }
+else { Write-Host "Done. Try:" -ForegroundColor Green }
 Write-Host "  .venv\Scripts\python -m photolib.cli scan <dump folder>"
 Write-Host "  .venv\Scripts\python -m photolib.ui.main --library <library folder>"
+if ($testsFailed) { exit 1 }

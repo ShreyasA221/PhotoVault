@@ -6,3 +6,6 @@ vendor/*.exe
 vendor/exiftool_files/
 build/
 dist/
+
+# test output written by setup.ps1
+setup-tests.log
