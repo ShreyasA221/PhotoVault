@@ -100,7 +100,7 @@ def ensure_thumbnail(
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
         if kind == "video":
-            # Poster frames live in previews/ (kept after a video is offloaded)
+            # Poster frames live in previews/
             poster = ensure_poster(src, sha1, previews_dir or cache_dir.parent / "previews")
             if not poster:
                 return None
@@ -110,8 +110,12 @@ def ensure_thumbnail(
         # write-then-rename so a half-written file is never served from the cache
         fd, tmp = tempfile.mkstemp(suffix=".jpg", dir=out.parent)
         os.close(fd)
-        img.save(tmp, "JPEG", quality=85)
-        os.replace(tmp, out)
+        try:
+            img.save(tmp, "JPEG", quality=85)
+            os.replace(tmp, out)  # cache file of our own; replacing it is fine
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         return out
     except Exception as exc:
         log.debug("no thumbnail for %s: %s", src, exc)

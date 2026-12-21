@@ -1,4 +1,4 @@
-"""Milestone 4: backup drives, sync, verify, _Removed, video offload (CLAUDE.md §7)."""
+"""Milestone 4: backup drives, sync, verify, _Removed, everything on both drives (CLAUDE.md §7)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from photolib.core import backup
-from photolib.core.backup import ARCHIVE_DIR, ID_FILE, REMOVED_DIR
+from photolib.core.backup import ARCHIVE_DIR, ID_FILE, REMOVED_DIR, REMOVED_LOG
 from photolib.core.db import Library
 from photolib.core.hashing import sha1_file
 from photolib.core.importer import undo_import
@@ -141,7 +141,7 @@ def test_laptop_deletion_moves_drive_copy_to_removed(imported: Library, drives: 
     assert result.removed > 0
     lib_on_drive = [p for p in (drive.archive / "Library").rglob("*") if p.is_file()]
     assert lib_on_drive == []
-    removed = [p for p in (drive.archive / REMOVED_DIR).rglob("*") if p.is_file()]
+    removed = [p for p in (drive.archive / REMOVED_DIR).rglob("*") if p.is_file() and p.name != REMOVED_LOG]
     assert len(removed) == result.removed
     # nothing was deleted, and a second removal of the same name does not overwrite
     rel = "Library/2019/2019-10/20191028_091500.jpg"
@@ -204,75 +204,48 @@ def _sync_both(lib: Library, a: Path, b: Path, **kw) -> list[backup.SyncResult]:
     return [backup.sync(lib, d, **kw) for d in _connected(lib, a, b)]
 
 
-def test_video_offloaded_only_after_both_drives_verified(imported: Library, drives: tuple[Path, Path]) -> None:
+def test_every_file_stays_on_the_laptop_and_is_on_both_drives(
+        imported: Library, drives: tuple[Path, Path]) -> None:
     a, b = drives
-    backup.add_target(imported, a)
-    backup.add_target(imported, b)
-    da, db_ = _connected(imported, a, b)
-    backup.sync(imported, da)
-    videos = [r for r in _items(imported) if r[3] == "video"]
-    assert videos
-    # one drive is not enough
-    assert backup.offload_candidates(imported.conn) == []
-    result = backup.sync(imported, db_)
-    assert result.offloaded == len(videos)
-    for vid_id, rel, _sha1, _k in videos:
-        assert not (imported.root / rel).exists()
-        assert (a / ARCHIVE_DIR / rel).is_file() and (b / ARCHIVE_DIR / rel).is_file()
-        assert imported.conn.execute("SELECT on_laptop FROM items WHERE id = ?", (vid_id,)).fetchone()[0] == 0
-    # photos stay on the laptop
-    for _id, rel, _s, kind in _items(imported):
-        if kind != "video":
-            assert (imported.root / rel).is_file()
-    # the drive copies of the database know the video is offloaded (copied after offload)
-    with closing(sqlite3.connect(b / ARCHIVE_DIR / "library.db")) as c:
-        assert c.execute("SELECT COUNT(*) FROM items WHERE on_laptop = 0").fetchone()[0] == len(videos)
+    results = _sync_both(imported, a, b)
+    items = _items(imported)
+    assert any(k == "video" for *_x, k in items)
+    assert all(r.copied == len(items) and not r.failed for r in results)
+    for item_id, rel, sha1, _kind in items:
+        assert sha1_file(imported.root / rel) == sha1  # videos included: nothing leaves the laptop
+        for drive in (a, b):
+            assert sha1_file(drive / ARCHIVE_DIR / rel) == sha1
+        n = imported.conn.execute("SELECT COUNT(DISTINCT target_id) FROM backup_files "
+                                  "WHERE item_id = ? AND verified_at IS NOT NULL", (item_id,)).fetchone()[0]
+        assert n == 2
 
 
-def test_offload_skips_video_changed_on_laptop(imported: Library, drives: tuple[Path, Path]) -> None:
-    a, b = drives
-    backup.add_target(imported, a)
-    backup.add_target(imported, b)
-    for d in _connected(imported, a, b):
-        backup.sync(imported, d, offload=False)
-    vid_id, rel, _s, _k = next(r for r in _items(imported) if r[3] == "video")
-    path = imported.root / rel
-    path.write_bytes(path.read_bytes() + b"x")
-    res = backup.offload_videos(imported)
-    assert path.is_file()
-    assert any(rel in s for s in res.skipped)
-    assert imported.conn.execute("SELECT on_laptop FROM items WHERE id = ?", (vid_id,)).fetchone()[0] == 1
-
-
-def test_offloaded_video_is_played_from_a_connected_drive(imported: Library, drives: tuple[Path, Path]) -> None:
+def test_file_missing_on_laptop_leaves_the_drive_copy_alone(
+        imported: Library, drives: tuple[Path, Path], tmp_path: Path) -> None:
     a, b = drives
     _sync_both(imported, a, b)
-    rel = next(r[1] for r in _items(imported) if r[3] == "video")
-    assert backup.locate_on_drives(imported, rel, _connected(imported, a, b)) == a / ARCHIVE_DIR / rel
-    assert backup.locate_on_drives(imported, rel, _connected(imported, b)) == b / ARCHIVE_DIR / rel
-    assert backup.locate_on_drives(imported, rel, []) is None
-
-
-def test_offloaded_video_missing_on_new_drive_is_reported(imported: Library, drives: tuple[Path, Path]) -> None:
-    a, b = drives
-    _sync_both(imported, a, b)
-    rel = next(r[1] for r in _items(imported) if r[3] == "video")
-    (b / ARCHIVE_DIR / rel).unlink()
-    imported.conn.execute("DELETE FROM backup_files WHERE target_id = 2")
+    item_id, rel, _sha1, _k = next(r for r in _items(imported) if r[3] == "video")
+    # the laptop copy disappears (e.g. deleted in Explorer) and the record of drive A is lost
+    (imported.root / rel).replace(tmp_path / "set-aside.mp4")
+    imported.conn.execute("DELETE FROM backup_files WHERE item_id = ?", (item_id,))
     imported.conn.commit()
-    (db_,) = _connected(imported, b)
-    res = backup.sync(imported, db_)
-    assert any(rel in f for f in res.unavailable)
+    da, _db = _connected(imported, a, b)
+    res = backup.sync(imported, da)
+    assert any(rel in f for f in res.failed)
+    assert (a / ARCHIVE_DIR / rel).is_file()  # the drive copy is the only copy now: untouched
+    assert not (a / ARCHIVE_DIR / REMOVED_DIR / rel).exists()
 
 
-def test_undo_with_backups_and_offloaded_videos(imported: Library, drives: tuple[Path, Path]) -> None:
+def test_undo_after_backup(imported: Library, drives: tuple[Path, Path]) -> None:
     a, b = drives
     _sync_both(imported, a, b)
     imp = imported.conn.execute("SELECT id FROM imports").fetchone()[0]
     res = undo_import(imported, imp)
-    # photos go back; offloaded videos cannot, and the message says where they are
-    assert res.restored > 0
-    assert res.errors and all("backup drive" in e for e in res.errors)
+    assert res.restored > 0 and not res.errors
+    # the drive copies go to _Removed at the next sync, never deleted
+    da, _db = _connected(imported, a, b)
+    backup.sync(imported, da)
+    assert any((a / ARCHIVE_DIR / REMOVED_DIR).rglob("*.mp4"))
 
 
 def test_drive_status_warns_after_60_days(imported: Library, drives: tuple[Path, Path]) -> None:

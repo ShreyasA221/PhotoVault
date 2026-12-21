@@ -24,6 +24,9 @@ from photolib.core.tagging import KIND_LABELS
 from photolib.ui.models import DictListModel
 
 STEPS = ("start", "scanning", "review", "moving", "done")
+# What the status bar shows while an import runs, in order.
+PHASES = ("Finding files", "Reading dates", "Finding duplicates", "Sorting", "Moving", "Checking counts")
+_STAGE_PHASE = (("Looking through", 0), ("Reading dates", 1), ("Finding duplicates", 2), ("Sorting", 3))
 DUMP_COUNT_CAP = 1000
 MEDIA_EXTS = PHOTO_EXTS | RAW_EXTS | VIDEO_EXTS
 
@@ -49,11 +52,13 @@ class ImportController(QObject):
     reviewChanged = Signal()
     importsChanged = Signal()
     dumpChanged = Signal()
+    finished = Signal()  # an import ended (done or paused): ``result`` holds the numbers for the dialog
 
     _scanStage = Signal(str)
     _scanned = Signal(object, str)          # plan or None, error
     _moveProgress = Signal(int, int, str)
     _moved = Signal(object, str)            # ImportResult or None, error
+    _tallied = Signal(int, int, int)        # imported, duplicates, problems so far
     _undone = Signal(str)
 
     def __init__(self, library_controller, cfg: ImportConfig | None = None, parent: QObject | None = None) -> None:
@@ -74,6 +79,10 @@ class ImportController(QObject):
         self._clock: list[dict] = []
         self._suggested: dict = {}
         self._dump_count: int | None = None
+        self._phase = -1
+        self._counts = {"found": 0, "imported": 0, "duplicates": 0, "problems": 0}
+        self._result: dict = {}
+        self._pre: dict = {}
         self._tags = DictListModel(["name", "count", "kind", "kindLabel", "on", "existing", "folders"], self)
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
@@ -83,6 +92,7 @@ class ImportController(QObject):
         self._scanned.connect(self._on_scanned)
         self._moveProgress.connect(self._on_progress)
         self._moved.connect(self._on_moved)
+        self._tallied.connect(self._on_tally)
         self._undone.connect(self._on_undone)
         library_controller.ignoreChanged.connect(self._reapply)
 
@@ -174,6 +184,70 @@ class ImportController(QObject):
 
     errors = Property("QVariantList", _get_errors, notify=stepChanged)
 
+    # ----------------------------------------------------------- status bar and result dialog
+
+    def _get_phases(self) -> list:
+        return list(PHASES)
+
+    phases = Property("QVariantList", _get_phases, constant=True)
+
+    def _get_phase(self) -> int:
+        return self._phase
+
+    phase = Property(int, _get_phase, notify=progressChanged)
+
+    def _get_counts(self) -> dict:
+        return dict(self._counts)
+
+    counts = Property("QVariantMap", _get_counts, notify=progressChanged)
+
+    def _get_result(self) -> dict:
+        return dict(self._result)
+
+    result = Property("QVariantMap", _get_result, notify=finished)
+
+    def _on_tally(self, imported: int, duplicates: int, problems: int) -> None:
+        self._counts.update(imported=imported, duplicates=duplicates, problems=problems)
+        self.progressChanged.emit()
+
+    def _build_result(self, result) -> dict:
+        chk = result.check
+        kinds = dict(self._lib.conn.execute(
+            "SELECT kind = 'video', COUNT(*) FROM items WHERE import_id = ? GROUP BY kind = 'video'",
+            (result.import_id,)).fetchall())
+        found = self._pre.get("found", 0)
+        imported = chk.imported if chk else result.moved
+        duplicates = chk.duplicates if chk else result.duplicates_moved
+        left = chk.left_in_dump if chk else max(0, found - imported - duplicates)
+        if chk is None:
+            check_text, check_ok = "", True
+        elif chk.ok:
+            check_ok = True
+            check_text = (f"Count check passed: all {found:,} files are accounted for "
+                          f"({imported:,} in the library + {duplicates:,} duplicates + {left:,} in the dump).")
+        else:
+            check_ok = False
+            check_text = ("Count check found problems (listed below). Nothing was deleted; "
+                          "please look at these files before importing more.")
+        return {
+            "importId": result.import_id,
+            "paused": result.status == "interrupted",
+            "found": found,
+            "imported": imported,
+            "photos": kinds.get(0, 0),
+            "videos": kinds.get(1, 0),
+            "duplicates": duplicates,
+            "left": left,
+            "skipped": self._pre.get("skipped", 0),
+            "undated": self._pre.get("undated", 0),
+            "lowConfidence": self._pre.get("lowConfidence", 0),
+            "checkOk": check_ok,
+            "checkText": check_text,
+            "problems": list(result.errors[:20]),
+            "problemCount": len(result.errors),
+            "duplicatesFolder": str(self._lib.dump_dir / DUPLICATES_DIR),
+        }
+
     # ----------------------------------------------------------- scan
 
     @Slot()
@@ -191,6 +265,8 @@ class ImportController(QObject):
         self._message = ""
         self._errors = []
         self._stage = "Starting"
+        self._phase = 0
+        self._counts = {"found": 0, "imported": 0, "duplicates": 0, "problems": 0}
         self._set_step("scanning")
         root, cfg = self._lib.root, self._cfg
 
@@ -213,6 +289,9 @@ class ImportController(QObject):
 
     def _on_stage(self, text: str) -> None:
         self._stage = text
+        for prefix, phase in _STAGE_PHASE:
+            if text.startswith(prefix):
+                self._phase = phase
         self.progressChanged.emit()
 
     def _on_scanned(self, plan: ImportPlan | None, error: str) -> None:
@@ -221,6 +300,8 @@ class ImportController(QObject):
             self._set_step("start")
             return
         self._plan = plan
+        self._counts["found"] = len(plan.items) + len(plan.duplicates)
+        self._phase = -1
         if not plan.items and not plan.duplicates:
             self._message = "Nothing to import: the dump folder has no photos or videos."
             self._plan = None
@@ -326,8 +407,23 @@ class ImportController(QObject):
         self._stop.clear()
         self._done, self._total, self._current = 0, len(plan.items) + len(plan.duplicates), ""
         self._stage = ""
+        self._pre = {
+            "found": len(plan.items) + len(plan.duplicates),
+            "skipped": len(plan.junk) + len(plan.unsupported),
+            "undated": self._summary.get("undated", 0),
+            "lowConfidence": self._summary.get("lowConfidence", 0),
+        }
+        self._phase = 4
+        self._counts = {"found": self._pre["found"], "imported": 0, "duplicates": 0, "problems": 0}
         self._set_step("moving")
         last = [0.0]
+        last_tally = [0.0]
+
+        def tally(imported: int, duplicates: int, problems: int) -> None:
+            now = time.monotonic()
+            if now - last_tally[0] >= 0.1:
+                last_tally[0] = now
+                self._tallied.emit(imported, duplicates, problems)
 
         def report(done: int, total: int, name: str) -> None:
             now = time.monotonic()
@@ -338,7 +434,7 @@ class ImportController(QObject):
         def run() -> None:
             lib = Library.open(root)
             try:
-                result = execute_plan(plan, lib, cfg, should_stop=self._stop.is_set, progress=report)
+                result = execute_plan(plan, lib, cfg, should_stop=self._stop.is_set, progress=report, tally=tally)
                 self._moved.emit(result, "")
             except Exception as exc:  # noqa: BLE001
                 self._moved.emit(None, str(exc))
@@ -355,6 +451,8 @@ class ImportController(QObject):
 
     def _on_progress(self, done: int, total: int, name: str) -> None:
         self._done, self._total, self._current = done, total, name.rsplit("/", 1)[-1]
+        if self._phase >= 4 and total and done >= total:
+            self._phase = 5  # all files handled; the count check runs now
         self.progressChanged.emit()
 
     def _on_moved(self, result, error: str) -> None:
@@ -367,6 +465,11 @@ class ImportController(QObject):
             self._set_step("start")
             return
         self._errors = list(result.errors)
+        self._phase = -1
+        if result.check is not None:
+            c = result.check
+            self._counts.update(imported=c.imported, duplicates=c.duplicates, problems=len(result.errors))
+        self._result = self._build_result(result)
         if result.status == "interrupted":
             self._message = (f"Paused after moving {result.moved:,} files. Press Scan to continue: the rest "
                              f"joins the same import.")
@@ -377,12 +480,14 @@ class ImportController(QObject):
                              + (f" and set aside {d:,} duplicate{'s' if d != 1 else ''}" if d else "")
                              + f". Import {result.import_id} can be undone below.")
             self._set_step("done")
+        self.progressChanged.emit()
+        self.finished.emit()
         self._warm_thumbnails(result.import_id)
 
     def _warm_thumbnails(self, import_id: int) -> None:
         """Make grid thumbnails in the background so the timeline fills in quickly (§5.9)."""
         rows = self._lib.conn.execute(
-            "SELECT rel_path, sha1, kind FROM items WHERE import_id = ? AND on_laptop = 1 ORDER BY taken_at DESC",
+            "SELECT rel_path, sha1, kind FROM items WHERE import_id = ? ORDER BY taken_at DESC",
             (import_id,)).fetchall()
         root = self._lib.root
         stop = self._thumb_stop
@@ -428,6 +533,7 @@ class ImportController(QObject):
             return
         root = self._lib.root
         self._message = ""
+        self._phase = -1
         self._stage = f"Moving the files of import {import_id} back to the dump"
         self._set_step("moving")
 

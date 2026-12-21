@@ -15,7 +15,7 @@ These are photos that can't be replaced. Every change to files on disk must foll
 2. **Dry run first.** Every import produces a report the user approves before any file moves.
 3. **Every move is logged** in the `moves` table (undo log), so a whole import can be reversed.
 4. **Verify after every move or copy:** check the size, plus the SHA-1 hash for backup copies.
-5. **A video leaves the laptop only after its SHA-1 is verified on _both_ backup drives.**
+5. **Nothing leaves the laptop.** Every photo and video stays in the laptop library; the backup drives hold copies. (Video offload was removed on 2026-12-21: there are few videos, and it was the only feature that deleted the last laptop copy.)
 6. **Tests never touch real photos.** Use generated sample files in a temp folder (see §10).
 7. Moves on the same volume use `os.replace`. Moves across volumes: copy, verify, then delete the source.
 
@@ -30,7 +30,7 @@ These are photos that can't be replaced. Every change to files on disk must foll
 | Folder layout | Flat `Library\YYYY\YYYY-MM\` |
 | Tags | Original folder names become tags automatically, plus manual tags |
 | People tags | Manual in v1; offline face grouping in v2 |
-| Storage | **Laptop = all photos. Two external drives = photos + videos (each a full copy).** Videos live only on the drives once verified on both |
+| Storage | **Laptop = all photos and videos. Two external drives = a full copy each.** Nothing is ever offloaded from the laptop |
 | Paths | Library, dump and backup drives are all configurable in Settings; nothing hard-coded |
 | Backup drives | Up to 2 targets, identified by an ID file, not by drive letter |
 
@@ -122,13 +122,12 @@ Use worker processes (`multiprocessing` / `concurrent.futures.ProcessPoolExecuto
 
 - Each drive is identified by `.photoapp-backup-id` (a UUID) in its `PhotoArchive\` root. Never by drive letter.
 - Sync runs when a known drive is plugged in (prompt), or when the user presses *Sync now*.
-- Sync copies items that are missing or changed on that drive, verifies each copy's SHA-1, and records it in `backup_files`. Then it copies `library.db` to the drive.
+- Sync copies items that are missing or changed on that drive, verifies each copy's SHA-1, and records it in `backup_files`. Then it copies `library.db` to the drive, only if the copy passes `PRAGMA integrity_check`. The previous copy moves to `PhotoArchive\_DatabaseHistory\` (the last 10 are kept).
 - Before starting, check free space. If there isn't enough, stop and report how much is needed.
-- A deletion on the laptop is **never** propagated as a delete: the drive's copy moves to `_Removed\`.
-- **Video offload:** once a video is verified on both drives, delete it from the laptop library and keep only its poster frame in `previews\`. Set `items.on_laptop = 0`.
+- A deletion on the laptop is **never** propagated as a delete: the drive's copy moves to `_Removed\`, and each such move is logged in `_Removed\removed-log.txt`.
+- **No offload:** sync never removes anything from the laptop. If a library file is missing or changed on the laptop, sync reports it and leaves that file's drive copy untouched.
 - *Verify backup*: re-hash every file on a drive.
 - Warn when a drive's last sync is more than 60 days old.
-- Opening an offloaded video with no drive connected shows: **"This video is on your backup drive. Connect Drive A or Drive B to play it."** Play it automatically once either drive appears.
 
 ---
 
@@ -161,7 +160,7 @@ Performance: the grid must scroll smoothly with 50,000+ items. Use `GridView` wi
 | Tests | `pytest` |
 
 ### Database tables
-- `items(id, rel_path, filename, original_name, original_relpath, kind[photo|raw|video], taken_at, date_source, date_confidence, size, sha1, width, height, duration, camera, source, paired_raw_id, on_laptop, added_at, deleted_at)`
+- `items(id, rel_path, filename, original_name, original_relpath, kind[photo|raw|video], taken_at, date_source, date_confidence, size, sha1, width, height, duration, camera, source, paired_raw_id, on_laptop, added_at, deleted_at)` (`on_laptop` is a leftover from the removed video offload: always 1, unused)
 - `tags(id, name UNIQUE COLLATE NOCASE, kind)`
 - `item_tags(item_id, tag_id, source)`
 - `saved_searches(id, name, query_json)`
@@ -195,7 +194,7 @@ vendor/        # exiftool.exe, ffmpeg.exe (git-ignored, with a download script)
    `python -m photolib.cli scan <dump>` (dry-run report), `import <dump> --library <path>`, `undo <import_id>`. Dates, duplicates, RAW pairing, folder tags, ignore list, SQLite, undo log. Fully tested with generated fixtures, then run on a **copied** folder of ~2,000 real photos.
 2. **Browse UI:** main window, timeline grid, thumbnails, viewer, info panel.
 3. **Tags, albums, search:** tag editor, bulk tagging, rename/merge, albums, combined search, saved searches.
-4. **Backup:** drive IDs, sync, verify, `_Removed\`, video offload, drive-plugged-in prompt.
+4. **Backup:** drive IDs, sync, verify, `_Removed\`, drive-plugged-in prompt.
 5. **Polish and package:** import screen in the UI, settings, PyInstaller build.
 6. **Print queue:** pick photos for lab prints, export them to one folder, and track what has been printed (see §13).
 
@@ -257,6 +256,9 @@ To Be Printed\
 - Videos rejected.
 
 ## Working conventions
+- One program per library at a time: the app and every CLI command hold an OS lock on `.photoapp\library.lock` (released automatically if the process dies).
+- Files moved into `Library\` lose the read-only flag (common on files from cards and CDs); files set aside in `_duplicates\` keep it.
+- Tests never use the real settings store: `tests/conftest.py` sends every `QSettings()` to a temp .ini.
 - Windows 11 is the target; use `pathlib` everywhere and handle long paths and non-ASCII (Marathi) folder names.
 - Small, reviewed commits per milestone step; type hints; `pytest` must pass before each commit.
 - Ask before adding any dependency not listed above.

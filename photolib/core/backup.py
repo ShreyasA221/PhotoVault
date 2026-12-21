@@ -3,8 +3,8 @@
 Each drive holds ``PhotoArchive\\`` with a ``.photoapp-backup-id`` file (a UUID). Drives are
 recognised by that ID, never by drive letter. A sync copies what is missing, verifies every
 copy's SHA-1 and records it in ``backup_files``; nothing on a drive is ever deleted - anything
-the library no longer has moves to ``PhotoArchive\\_Removed\\``. A video leaves the laptop only
-once its SHA-1 is verified on both drives.
+the library no longer has moves to ``PhotoArchive\\_Removed\\``. Every photo and video stays on
+the laptop; each drive holds a full copy.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from photolib.core import fileops, thumbs
+from photolib.core import fileops
 from photolib.core.config import APP_DIR, LIBRARY_DIR
 from photolib.core.db import Library, now_iso
 from photolib.core.hashing import sha1_file
@@ -28,6 +28,9 @@ ID_FILE = ".photoapp-backup-id"
 REMOVED_DIR = "_Removed"
 DB_COPY = "library.db"
 PARTIAL_SUFFIX = ".photoapp-partial"
+DB_HISTORY_DIR = "_DatabaseHistory"  # earlier copies of library.db on the drive
+DB_HISTORY_KEEP = 10
+REMOVED_LOG = "removed-log.txt"  # one line per file moved into _Removed
 MAX_TARGETS = 2
 STALE_DAYS = 60
 DEFAULT_LABELS = ("Drive A", "Drive B")
@@ -77,11 +80,9 @@ class SyncResult:
     adopted: int = 0       # already on the drive; hashed and recorded
     removed: int = 0       # moved to _Removed
     extras: int = 0        # non-item files (camera sidecars) copied
-    offloaded: int = 0
     bytes_copied: int = 0
     stopped: bool = False
     failed: list[str] = field(default_factory=list)
-    unavailable: list[str] = field(default_factory=list)  # offloaded and not on this drive
 
 
 @dataclass
@@ -91,12 +92,6 @@ class VerifyResult:
     damaged: list[str] = field(default_factory=list)
     stopped: bool = False
 
-
-@dataclass
-class OffloadResult:
-    offloaded: int = 0
-    skipped: list[str] = field(default_factory=list)
-    no_poster: int = 0
 
 
 # ====================================================================== drives
@@ -286,6 +281,10 @@ def _to_removed(archive: Path, rel: str) -> None:
     ldst = fileops.long_path(dst)
     ldst.parent.mkdir(parents=True, exist_ok=True)
     os.rename(src, ldst)
+    # Rule 3: moves are logged. These stay on the drive, so the log lives there too.
+    log = fileops.long_path(archive / REMOVED_DIR / REMOVED_LOG)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(f"{now_iso()}\t{rel}\t->\t{dst.relative_to(archive).as_posix()}\n")
     fileops.remove_empty_dirs(src.parent, archive / LIBRARY_DIR)
 
 
@@ -319,11 +318,26 @@ def _record(conn: sqlite3.Connection, target_id: int, item_id: int, sha1: str) -
     )
 
 
+def _integrity_problems(db: Path) -> list[str]:
+    """What ``PRAGMA integrity_check`` finds wrong with a database file ([] = healthy)."""
+    conn = sqlite3.connect(db)
+    try:
+        rows = [str(r[0]) for r in conn.execute("PRAGMA integrity_check")]
+    finally:
+        conn.close()
+    return [] if rows == ["ok"] else rows
+
+
 def copy_database(lib: Library, archive: Path) -> None:
-    """Put a consistent copy of library.db on the drive (replacing the previous copy)."""
+    """Put a consistent, checked copy of library.db on the drive.
+
+    The copy is checked with ``PRAGMA integrity_check`` before it replaces anything, so a
+    damaged laptop database never overwrites a good one on the drive. The previous copy is
+    kept in ``_DatabaseHistory\\`` (the newest DB_HISTORY_KEEP of them).
+    """
     tmp = archive / (DB_COPY + PARTIAL_SUFFIX)
     if tmp.exists():
-        tmp.unlink()
+        tmp.unlink()  # our own unfinished copy
     dest = sqlite3.connect(tmp)
     try:
         lib.conn.commit()
@@ -331,7 +345,21 @@ def copy_database(lib: Library, archive: Path) -> None:
         dest.execute("PRAGMA journal_mode=DELETE")  # one self-contained file on the drive
     finally:
         dest.close()
-    os.replace(tmp, archive / DB_COPY)
+    problems = _integrity_problems(tmp)
+    if problems:
+        tmp.unlink()
+        raise BackupError("The library database failed its integrity check, so it was not copied to the "
+                          "drive; the drive keeps its previous copy. " + "; ".join(problems[:3]))
+    current = archive / DB_COPY
+    if current.exists():
+        history = archive / DB_HISTORY_DIR
+        history.mkdir(exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        os.replace(current, _free_name(history / f"library-{stamp}.db"))
+        old = sorted(history.glob("library-*.db"))
+        for p in old[:-DB_HISTORY_KEEP]:
+            p.unlink()  # our own database copies, oldest first
+    os.replace(tmp, current)
 
 
 # ====================================================================== sync
@@ -341,10 +369,8 @@ def sync(
     lib: Library,
     drive: ConnectedDrive,
     *,
-    other_drives: list[ConnectedDrive] | None = None,
     should_stop: Callable[[], bool] | None = None,
     progress: Progress | None = None,
-    offload: bool = True,
 ) -> SyncResult:
     """Bring ``drive`` up to date with the library. Raises NotEnoughSpace before writing anything."""
     conn, archive, tid = lib.conn, drive.archive, drive.target.id
@@ -352,7 +378,7 @@ def sync(
     stop = should_stop or (lambda: False)
 
     items = conn.execute(
-        "SELECT id, rel_path, size, sha1, on_laptop FROM items WHERE deleted_at IS NULL ORDER BY taken_at, id"
+        "SELECT id, rel_path, size, sha1 FROM items WHERE deleted_at IS NULL ORDER BY taken_at, id"
     ).fetchall()
     recorded = {r[0]: r[1] for r in conn.execute(
         "SELECT item_id, sha1 FROM backup_files WHERE target_id = ? AND verified_at IS NOT NULL", (tid,))}
@@ -361,24 +387,23 @@ def sync(
     item_keys = {rel.casefold() for _i, rel, *_ in items}
 
     to_copy: list[tuple[int, str, int, str, Path]] = []   # item id, rel, size, sha1, source
-    to_adopt: list[tuple[int, str, int, str, bool]] = []  # ... , on_laptop
+    to_adopt: list[tuple[int, str, int, str]] = []        # already on the drive: hash and record
     to_remove: list[str] = []
-    for item_id, rel, size, sha1, laptop in items:
+    for item_id, rel, size, sha1 in items:
         here = on_drive.get(rel.casefold())
         if here and here[1] == size and recorded.get(item_id) == sha1:
             continue
+        src = lib.root / rel
+        lsrc = fileops.long_path(src)
+        if not lsrc.is_file() or lsrc.stat().st_size != size:
+            # The laptop copy is gone or changed: never touch what the drive holds for it.
+            result.failed.append(f"{rel}: missing or changed on the laptop; its drive copy is left as it is")
+            continue
         if here and here[1] == size:
-            to_adopt.append((item_id, here[0], size, sha1, bool(laptop)))
+            to_adopt.append((item_id, here[0], size, sha1))
             continue
         if here:  # something else under this name
-            if not laptop and not _source_elsewhere(rel, size, other_drives):
-                result.failed.append(f"{rel}: the drive copy is wrong and the video is not on the laptop")
-                continue
             to_remove.append(here[0])
-        src = lib.root / rel if laptop else _source_elsewhere(rel, size, other_drives)
-        if src is None:
-            result.unavailable.append(f"{rel}: on the other backup drive only; connect it too to copy it here")
-            continue
         to_copy.append((item_id, rel, size, sha1, src))
 
     extras = []
@@ -395,10 +420,9 @@ def sync(
     to_remove += [rel for key, (rel, _s) in on_drive.items() if key not in keep]
 
     needed = sum(c[2] for c in to_copy) + sum(e[1] for e in extras)
-    needed += sum(a[2] for a in to_adopt if a[4])  # in case an existing copy turns out to be wrong
-    db_size = (lib.root / APP_DIR / DB_COPY).stat().st_size
-    old_db = archive / DB_COPY
-    needed += max(0, db_size - (old_db.stat().st_size if old_db.exists() else 0))
+    needed += sum(a[2] for a in to_adopt)  # in case an existing copy turns out to be wrong
+    # the previous library.db stays in _DatabaseHistory, so the new copy needs its full size
+    needed += (lib.root / APP_DIR / DB_COPY).stat().st_size
     free = free_space(archive)
     if needed > free:
         raise NotEnoughSpace(needed, free)
@@ -427,22 +451,18 @@ def sync(
             conn.commit()
             pending = 0
 
-    for item_id, rel, size, sha1, laptop in to_adopt:
+    for item_id, rel, size, sha1 in to_adopt:
         if stop():
             result.stopped = True
             break
         if sha1_file(fileops.long_path(archive / rel)) == sha1:
             _record(conn, tid, item_id, sha1)
             result.adopted += 1
-        else:
-            src = lib.root / rel if laptop else _source_elsewhere(rel, size, other_drives)
-            if src is None:
-                result.failed.append(f"{rel}: the drive copy is damaged and the video is not on the laptop")
-            else:
-                _to_removed(archive, rel)
-                result.removed += 1
-                to_copy.append((item_id, rel, size, sha1, src))
-                total += 1
+        else:  # damaged or different: set it aside and copy the laptop's file
+            _to_removed(archive, rel)
+            result.removed += 1
+            to_copy.append((item_id, rel, size, sha1, lib.root / rel))
+            total += 1
         maybe_commit()
         tick(rel)
 
@@ -483,23 +503,16 @@ def sync(
     conn.commit()
     if result.stopped:
         return result
-    if offload:
-        result.offloaded = offload_videos(lib).offloaded
+    try:
+        copy_database(lib, archive)
+    except (BackupError, OSError, sqlite3.Error) as exc:
+        result.failed.append(f"library.db: {exc}")
+        return result  # not marked as synced
     conn.execute("UPDATE backup_targets SET last_sync_at = ? WHERE id = ?", (now_iso(), tid))
     conn.commit()
-    copy_database(lib, archive)
     if progress and total == 0:
         progress(0, 0, "")
     return result
-
-
-def _source_elsewhere(rel: str, size: int, others: list[ConnectedDrive] | None) -> Path | None:
-    for d in others or []:
-        p = d.archive / rel
-        lp = fileops.long_path(p)
-        if lp.is_file() and lp.stat().st_size == size:
-            return p
-    return None
 
 
 # ====================================================================== verify
@@ -540,53 +553,3 @@ def verify(
             progress(n, len(rows), rel)
     conn.commit()
     return res
-
-
-# ====================================================================== video offload
-
-
-def offload_candidates(conn: sqlite3.Connection) -> list[int]:
-    """Videos still on the laptop whose SHA-1 is verified on two backup drives."""
-    return [r[0] for r in conn.execute(
-        """SELECT i.id FROM items i
-           WHERE i.kind = 'video' AND i.on_laptop = 1 AND i.deleted_at IS NULL
-             AND (SELECT COUNT(DISTINCT bf.target_id) FROM backup_files bf
-                  WHERE bf.item_id = i.id AND bf.sha1 = i.sha1 AND bf.verified_at IS NOT NULL) >= ?
-           ORDER BY i.id""",
-        (MAX_TARGETS,),
-    )]
-
-
-def offload_videos(lib: Library) -> OffloadResult:
-    """Remove verified videos from the laptop, keeping their poster frame in previews\\."""
-    res = OffloadResult()
-    previews = lib.root / APP_DIR / "previews"
-    for item_id in offload_candidates(lib.conn):
-        rel, size, sha1 = lib.conn.execute(
-            "SELECT rel_path, size, sha1 FROM items WHERE id = ?", (item_id,)).fetchone()
-        path = lib.root / rel
-        lp = fileops.long_path(path)
-        if not lp.is_file():
-            res.skipped.append(f"{rel}: not on the laptop")
-            continue
-        # Only delete exactly what the drives hold.
-        if lp.stat().st_size != size or sha1_file(lp) != sha1:
-            res.skipped.append(f"{rel}: changed since it was backed up; kept on the laptop")
-            continue
-        if thumbs.ensure_poster(path, sha1, previews) is None:
-            res.no_poster += 1
-        lib.conn.execute("UPDATE items SET on_laptop = 0 WHERE id = ?", (item_id,))
-        lib.conn.commit()
-        lp.unlink()
-        fileops.remove_empty_dirs(lp.parent, lib.library_dir)
-        res.offloaded += 1
-    return res
-
-
-def locate_on_drives(lib: Library, rel: str, connected: list[ConnectedDrive]) -> Path | None:
-    """Where an offloaded file can be read from right now, if anywhere."""
-    for d in connected:
-        p = d.archive / rel
-        if fileops.long_path(p).is_file():
-            return p
-    return None

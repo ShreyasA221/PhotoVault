@@ -10,12 +10,6 @@ Rectangle {
     property var info: ({})
     property bool showInfo: true
     readonly property bool isVideo: info.kind === "video"
-    // offloaded videos play straight from a plugged-in backup drive
-    readonly property bool playable: isVideo && (info.onLaptop === true || info.onDrive === true)
-    readonly property string driveNames: {
-        var names = backup.drives.map(d => d.label)
-        return names.length === 0 ? "a backup drive" : names.join(" or ")
-    }
     signal closed()
 
     color: Theme.viewerBg
@@ -31,10 +25,6 @@ Rectangle {
     }
     function go(i) { if (i >= 0 && i < library.count) index = i }
 
-    Connections {
-        target: backup
-        function onDrivesChanged() { if (viewer.isVideo && !viewer.info.onLaptop) viewer.refresh() }
-    }
     Connections {
         target: library
         function onPrintsChanged() { viewer.refresh() }
@@ -110,7 +100,7 @@ Rectangle {
                         id: photo
                         anchors.fill: parent
                         anchors.margins: 32
-                        visible: !viewer.playable
+                        visible: !viewer.isVideo
                         source: viewer.info.id !== undefined ? "image://full/" + viewer.info.id : ""
                         fillMode: Image.PreserveAspectFit
                         asynchronous: true
@@ -120,8 +110,8 @@ Rectangle {
                     BusyIndicator { anchors.centerIn: parent; running: photo.visible && photo.status === Image.Loading }
                     Label {
                         anchors.centerIn: parent
-                        visible: photo.visible && photo.status === Image.Error && !(viewer.isVideo && !viewer.info.onLaptop)
-                        text: viewer.isVideo ? "No preview for this video (ffmpeg is not installed)." : "This file could not be shown."
+                        visible: photo.visible && photo.status === Image.Error
+                        text: "This file could not be shown."
                         color: Theme.textDim
                     }
 
@@ -129,69 +119,8 @@ Rectangle {
                         id: videoLoader
                         anchors.fill: parent
                         anchors.margins: 32
-                        active: viewer.playable
+                        active: viewer.isVideo
                         sourceComponent: VideoPlayer { source: library.videoUrl(viewer.index) }
-                    }
-
-                    // Video only on the backup drives
-                    Rectangle {
-                        visible: viewer.isVideo && viewer.info.onLaptop === false && !viewer.playable
-                        anchors.fill: photo
-                        radius: 8
-                        color: Qt.rgba(10 / 255, 10 / 255, 10 / 255, 0.72)
-
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 400
-                            height: offCol.implicitHeight + 52
-                            radius: 12
-                            color: Theme.field
-                            border.color: "#3d3d3d"
-                            Accessible.role: Accessible.AlertMessage
-
-                            ColumnLayout {
-                                id: offCol
-                                anchors.fill: parent
-                                anchors.margins: 28
-                                anchors.bottomMargin: 24
-                                spacing: 12
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    width: 56; height: 56; radius: 28
-                                    color: Theme.chip
-                                    Icon { anchors.centerIn: parent; path: Icons.driveOff; color: Theme.accent; size: 28 }
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    Layout.topMargin: 4
-                                    text: "This video is on your backup drive"
-                                    font.pixelSize: 18; font.weight: Font.DemiBold
-                                    horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.WordWrap
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: "Connect " + viewer.driveNames + " to play it. It will start playing as soon as a drive is plugged in."
-                                    color: Theme.textMuted
-                                    lineHeight: 1.5
-                                    horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.WordWrap
-                                }
-                                RowLayout {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    spacing: 8
-                                    Rectangle { width: 8; height: 8; radius: 4; color: Theme.textDim }
-                                    Label { text: "Waiting for a backup drive"; font.pixelSize: 12; color: Theme.textDim }
-                                }
-                                RowLayout {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 8
-                                    spacing: 8
-                                    FlatButton { variant: "field"; text: "Show which drives have it"; onClicked: viewer.showInfo = true }
-                                    FlatButton { variant: "accent"; text: "OK"; onClicked: viewer.closed() }
-                                }
-                            }
-                        }
                     }
 
                     FlatButton {

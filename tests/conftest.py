@@ -18,6 +18,19 @@ IST = timezone(timedelta(hours=5, minutes=30))
 SONY = {"make": "SONY", "model": "ILCE-6100"}
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_app_settings(tmp_path_factory):
+    """No test may read or write the real app settings (the Windows registry): every
+    QSettings() goes to an .ini file in a temp folder instead."""
+    from PySide6.QtCore import QSettings
+
+    folder = tmp_path_factory.mktemp("qsettings")
+    QSettings.setDefaultFormat(QSettings.IniFormat)
+    for scope in (QSettings.UserScope, QSettings.SystemScope):
+        QSettings.setPath(QSettings.IniFormat, scope, str(folder))
+    yield folder
+
+
 @pytest.fixture
 def cfg() -> ImportConfig:
     # Fixed time zone so video UTC -> local conversion is deterministic;

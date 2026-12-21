@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -76,12 +77,40 @@ def move_file(src: Path, dst: Path, expected_size: int, expected_sha1: str | Non
         digest = sha1_file(ldst)
         if digest != (expected_sha1 or sha1_file(lsrc)):
             raise MoveError(f"SHA-1 check failed after copy: {dst}")
+        # Inside the try: if the source cannot be removed (locked, read-only), the verified
+        # copy is taken away again, so a file is never left in two places untracked.
+        lsrc.unlink()
     except BaseException:
-        # Only ever removes our own copy; the source is untouched.
+        # Only ever removes our own copy, and only while the source is still there.
+        # copy2 copies the read-only flag too (files from cards and CDs often have it),
+        # so clear it on our copy first. The user's source keeps its flag.
         if ldst.exists() and lsrc.exists():
+            os.chmod(ldst, stat.S_IWRITE | stat.S_IREAD)
             ldst.unlink()
         raise
-    lsrc.unlink()
+
+
+def clear_read_only(path: Path | str) -> None:
+    """Drop the read-only flag (files from cards and CDs often carry it). Content is untouched."""
+    lp = long_path(path)
+    mode = lp.stat().st_mode
+    if not mode & stat.S_IWRITE:
+        os.chmod(lp, mode | stat.S_IWRITE)
+
+
+def is_copy_of(candidate: Path | str, original: Path | str) -> bool:
+    """True if ``candidate`` holds the same bytes as ``original``, or the start of them
+    (an unfinished copy). Used before removing a file we believe we wrote."""
+    lc, lo = long_path(candidate), long_path(original)
+    if lc.stat().st_size > lo.stat().st_size:
+        return False
+    with open(lc, "rb") as fc, open(lo, "rb") as fo:
+        while True:
+            a = fc.read(1 << 20)
+            if not a:
+                return True
+            if fo.read(len(a)) != a:
+                return False
 
 
 def remove_empty_dirs(start: Path, stop: Path) -> None:

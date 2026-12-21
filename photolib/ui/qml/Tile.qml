@@ -137,16 +137,4 @@ Item {
         ToolTip.text: root.tile.print === "printed" ? "Printed" : "In the print queue (P to remove)"
         HoverHandler { id: printHover }
     }
-
-    // Only on the backup drives (offloaded video)
-    Rectangle {
-        visible: root.tile.onLaptop === false
-        anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 6
-        width: 18; height: 18; radius: 4
-        color: Qt.rgba(0, 0, 0, 0.6)
-        Icon { anchors.centerIn: parent; path: Icons.drive; color: "white"; size: 12; strokeWidth: 2 }
-        ToolTip.visible: driveHover.hovered
-        ToolTip.text: "On backup drives"
-        HoverHandler { id: driveHover }
-    }
 }

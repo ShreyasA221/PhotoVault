@@ -105,7 +105,6 @@ class BackupController(QObject):
         changed = [d.target.id for d in found] != [d.target.id for d in self._connected] or any(
             a.archive != b.archive for a, b in zip(found, self._connected))
         self._connected = found
-        self._lc.set_connected_drives(found)
         if changed:
             self.drivesChanged.emit()
         if self._busy or not prompt:
@@ -134,12 +133,6 @@ class BackupController(QObject):
         return len(backup.list_targets(self._lib.conn)) < backup.MAX_TARGETS
 
     canAdd = Property(bool, _get_can_add, notify=drivesChanged)
-
-    def _get_offload_count(self) -> int:
-        return self._lib.conn.execute(
-            "SELECT COUNT(*) FROM items WHERE on_laptop = 0 AND deleted_at IS NULL").fetchone()[0]
-
-    offloadedCount = Property(int, _get_offload_count, notify=drivesChanged)
 
     @Slot(str, str, result=str)
     def addDrive(self, location: str, label: str = "") -> str:
@@ -245,9 +238,7 @@ class BackupController(QObject):
                         break
                     try:
                         if action == "sync":
-                            others = [o for o in connected if o.target.id != d.target.id]
-                            r = backup.sync(lib, d, other_drives=others, should_stop=self._stop.is_set,
-                                            progress=report)
+                            r = backup.sync(lib, d, should_stop=self._stop.is_set, progress=report)
                             lines.append(_sync_summary(d.target.label, r))
                         else:
                             v = backup.verify(lib, d, should_stop=self._stop.is_set, progress=report)
@@ -270,7 +261,6 @@ class BackupController(QObject):
     def _on_done(self, text: str) -> None:
         self._busy = ""
         self._message = text
-        self._lc.reload()  # videos may have moved off the laptop
         self.busyChanged.emit()
         self.progressChanged.emit()
         self.drivesChanged.emit()
@@ -282,12 +272,10 @@ def _sync_summary(label: str, r: backup.SyncResult) -> str:
         parts.append(f"{r.adopted:,} already there")
     if r.removed:
         parts.append(f"{r.removed:,} moved to _Removed")
-    if r.offloaded:
-        parts.append(f"{r.offloaded:,} videos moved off the laptop")
     text = f"{label}: " + ", ".join(parts) + "."
     if r.stopped:
         text += " Stopped; sync again to continue."
-    problems = r.failed + r.unavailable
+    problems = r.failed
     if problems:
         text += f" {len(problems)} problem{'s' if len(problems) != 1 else ''}: " + "; ".join(problems[:3])
         if len(problems) > 3:

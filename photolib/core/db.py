@@ -8,7 +8,7 @@ from pathlib import Path
 
 from photolib.core.config import APP_DIR, DB_NAME, DEFAULT_TAG_IGNORE, DUMP_DIR, LIBRARY_DIR
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS print_items (
     added_at    TEXT NOT NULL,
     exported_at TEXT,
     printed_at  TEXT,
-    export_path TEXT   -- file name in the To Be Printed folder (only these copies are ever removed)
+    export_path TEXT,  -- file name in the To Be Printed folder (only these copies are ever removed)
+    export_sha1 TEXT   -- (schema 3) its content when written: an edited or replaced file is never removed
 );
 CREATE INDEX IF NOT EXISTS print_items_item ON print_items(item_id);
 CREATE INDEX IF NOT EXISTS print_items_status ON print_items(status);
@@ -154,6 +155,9 @@ class Library:
             conn.commit()
         elif version < SCHEMA_VERSION:
             conn.executescript(SCHEMA)  # every statement is CREATE ... IF NOT EXISTS: adds what is new
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(print_items)")}
+            if "export_sha1" not in cols:  # schema 2 -> 3
+                conn.execute("ALTER TABLE print_items ADD COLUMN export_sha1 TEXT")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
         return cls(root, conn)

@@ -253,13 +253,6 @@ Item {
                         lineHeight: 1.4
                     }
                 }
-                Label {
-                    visible: backup.offloadedCount > 0
-                    text: backup.offloadedCount + (backup.offloadedCount === 1 ? " video is" : " videos are")
-                          + " only on the backup drives; plug in either drive to play them."
-                    font.pixelSize: 12
-                    color: Theme.textDim
-                }
 
                 // ------------------------------------------------ settings
                 Rectangle { Layout.fillWidth: true; Layout.topMargin: 16; height: 1; color: Theme.border }

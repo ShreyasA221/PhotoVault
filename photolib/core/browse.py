@@ -126,7 +126,6 @@ class GridItem:
     taken_at: str | None
     sha1: str
     duration: float | None
-    on_laptop: bool
     has_raw: bool
     source: str | None
     print_state: str = ""  # "" | queued (queued or exported) | printed
@@ -218,11 +217,11 @@ def query_items(conn: sqlite3.Connection, f: BrowseFilter) -> list[GridItem]:
         "name": "i.filename COLLATE NOCASE, i.id",
     }[f.sort]
     rows = conn.execute(
-        f"SELECT i.id, i.rel_path, i.kind, i.taken_at, i.sha1, i.duration, i.on_laptop, "
+        f"SELECT i.id, i.rel_path, i.kind, i.taken_at, i.sha1, i.duration, "
         f"i.paired_raw_id IS NOT NULL, i.source, {_PRINT_STATE} FROM items i WHERE {where} ORDER BY {order}",
         args,
     )
-    return [GridItem(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), bool(r[7]), r[8], r[9] or "") for r in rows]
+    return [GridItem(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), r[7], r[8] or "") for r in rows]
 
 
 def month_tags(conn: sqlite3.Connection, f: BrowseFilter | None = None, top: int = 2) -> dict[str, list[str]]:
@@ -336,14 +335,14 @@ def item_details(conn: sqlite3.Connection, item_id: int) -> dict:
     r = conn.execute(
         """SELECT i.id, i.rel_path, i.filename, i.original_name, i.original_relpath, i.kind, i.taken_at,
                   i.date_source, i.date_confidence, i.size, i.width, i.height, i.duration, i.camera,
-                  i.on_laptop, raw.original_name, raw.rel_path
+                  raw.original_name, raw.rel_path
            FROM items i LEFT JOIN items raw ON raw.id = i.paired_raw_id WHERE i.id = ?""",
         (item_id,),
     ).fetchone()
     if not r:
         return {}
     (iid, rel_path, filename, original_name, original_relpath, kind, taken_at, date_source,
-     confidence, size, width, height, duration, camera, on_laptop, raw_name, raw_rel) = r
+     confidence, size, width, height, duration, camera, raw_name, raw_rel) = r
 
     tags = [t[0] for t in conn.execute(
         "SELECT t.name FROM tags t JOIN item_tags it ON it.tag_id = t.id WHERE it.item_id = ? "
@@ -367,11 +366,7 @@ def item_details(conn: sqlite3.Connection, item_id: int) -> dict:
     details.append({"label": "Size", "value": format_size(size)})
     details.append({"label": "Original", "value": original_name + (f" + {raw_name}" if raw_name else "")})
 
-    stored = [{
-        "name": "This laptop",
-        "status": "Original" if on_laptop else "Preview only",
-        "ok": bool(on_laptop),
-    }]
+    stored = [{"name": "This laptop", "status": "Original", "ok": True}]
     for label, verified_at, copied_at in conn.execute(
         """SELECT bt.label, bf.verified_at, bf.copied_at FROM backup_targets bt
            LEFT JOIN backup_files bf ON bf.target_id = bt.id AND bf.item_id = ? ORDER BY bt.label""",
@@ -386,7 +381,6 @@ def item_details(conn: sqlite3.Connection, item_id: int) -> dict:
         "rawRelPath": raw_rel,
         "filename": filename,
         "kind": kind,
-        "onLaptop": bool(on_laptop),
         "takenShort": format_taken(taken_at, date_source, seconds=False),
         "tags": tags,
         "fromFolder": " \\ ".join(folder_parts),

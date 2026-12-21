@@ -185,8 +185,8 @@ class LibraryController(QObject):
         self._album_kind = "all"
         self._album_query = ""
         self._tag_rows = DictListModel(["tagId", "name", "kind", "count"], self)
-        # id -> (absolute path, sha1, kind, on_laptop), read by the image provider threads
-        self.media_index: dict[int, tuple[Path, str, str, bool]] = {}
+        # id -> (absolute path, sha1, kind), read by the image provider threads
+        self.media_index: dict[int, tuple[Path, str, str]] = {}
         self.reload()
         self._reload_tags()
 
@@ -207,7 +207,7 @@ class LibraryController(QObject):
         self._month_tags = browse.month_tags(self._lib.conn, self._filter)
         self._selected &= set(self._index_by_id)
         self.media_index = {
-            it.id: (self._lib.root / it.rel_path, it.sha1, it.kind, it.on_laptop) for it in self._items
+            it.id: (self._lib.root / it.rel_path, it.sha1, it.kind) for it in self._items
         }
         self._list.set_items(self._items)
         self._rebuild_rows()
@@ -261,7 +261,6 @@ class LibraryController(QObject):
             "itemId": it.id,
             "video": it.kind == "video",
             "duration": browse.format_duration(it.duration) if it.kind == "video" else "",
-            "onLaptop": it.on_laptop,
             "hasRaw": it.has_raw,
             "selected": it.id in self._selected,
             "print": it.print_state,
@@ -347,15 +346,6 @@ class LibraryController(QObject):
     libraryRoot = Property(str, _get_root, constant=True)
 
     # ----------------------------------------------------------- backup drives / settings
-
-    def set_connected_drives(self, drives: list) -> None:
-        """Called by the BackupController when drives come and go (offloaded videos play from them)."""
-        self._drives = list(drives)
-
-    def _drive_copy(self, rel_path: str) -> Path | None:
-        from photolib.core.backup import locate_on_drives
-
-        return locate_on_drives(self._lib, rel_path, getattr(self, "_drives", []))
 
     def _get_tag_ignore(self) -> list:
         return self._lib.tag_ignore()
@@ -759,7 +749,6 @@ class LibraryController(QObject):
         if not 0 <= index < len(self._items):
             return {}
         d = browse.item_details(self._lib.conn, self._items[index].id)
-        d["onDrive"] = bool(not d.get("onLaptop") and self._drive_copy(d["relPath"]))
         status, printed = printing.state(self._lib.conn, d["id"])
         d["printState"] = status
         day = printing.format_day(printed)
@@ -840,11 +829,7 @@ class LibraryController(QObject):
     def videoUrl(self, index: int) -> QUrl:
         if not 0 <= index < len(self._items):
             return QUrl()
-        it = self._items[index]
-        if it.on_laptop:
-            return QUrl.fromLocalFile(str(self._lib.root / it.rel_path))
-        on_drive = self._drive_copy(it.rel_path)
-        return QUrl.fromLocalFile(str(on_drive)) if on_drive else QUrl()
+        return QUrl.fromLocalFile(str(self._lib.root / self._items[index].rel_path))
 
     @Slot(int)
     def showInFolder(self, index: int) -> None:

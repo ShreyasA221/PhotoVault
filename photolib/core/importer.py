@@ -39,6 +39,7 @@ _HASH_BATCH = 64
 
 ProgressFn = Callable[[int, int, str], None]
 StopFn = Callable[[], bool]
+TallyFn = Callable[[int, int, int], None]  # imported, duplicates set aside, problems so far
 
 
 @dataclass(eq=False)
@@ -80,12 +81,32 @@ class ImportPlan:
 
 
 @dataclass
+class ImportCheck:
+    """Count check after an import: every file the scan planned is accounted for, exactly once."""
+
+    found: int = 0         # photos and videos in the plan (duplicates included)
+    imported: int = 0      # in the library at the recorded size, gone from the dump
+    duplicates: int = 0    # set aside in _Dump\\_duplicates
+    left_in_dump: int = 0  # not moved (an error, or the import was paused); still where it was
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def balanced(self) -> bool:
+        return self.imported + self.duplicates + self.left_in_dump == self.found
+
+    @property
+    def ok(self) -> bool:
+        return self.balanced and not self.problems
+
+
+@dataclass
 class ImportResult:
     import_id: int
     status: str
     moved: int = 0
     duplicates_moved: int = 0
     errors: list[str] = field(default_factory=list)
+    check: ImportCheck | None = None
 
 
 @dataclass
@@ -276,6 +297,7 @@ def plan_import(
 
     say("Finding duplicates")
     items, duplicates = _find_duplicates(items, lib, cfg)
+    say("Sorting into months")
     _pair_raws(items)
     _assign_names(items, lib)
     plan = ImportPlan(
@@ -430,6 +452,13 @@ def _logged_move(
         errors.append(f"{src}: {exc}")
         return None
     lib.conn.execute("UPDATE moves SET moved_at = ? WHERE id = ?", (now_iso(), move_id))
+    if lib.library_dir in Path(dst).parents:
+        # The library is the app's to manage: a read-only file there could not be backed up
+        # into _Removed, undone across drives, or tidied later. Duplicates keep their flag.
+        try:
+            fileops.clear_read_only(dst)
+        except OSError as exc:
+            errors.append(f"{dst}: moved, but its read-only flag could not be cleared ({exc})")
     return move_id
 
 
@@ -515,8 +544,12 @@ def execute_plan(
     *,
     should_stop: StopFn | None = None,
     progress: ProgressFn | None = None,
+    tally: TallyFn | None = None,
 ) -> ImportResult:
-    """Carry out an approved plan. Interrupt with ``should_stop``; run again to resume."""
+    """Carry out an approved plan. Interrupt with ``should_stop``; run again to resume.
+
+    Ends with a count check (``result.check``): every planned file must be in the library,
+    in ``_duplicates`` or still in the dump. Anything else is reported as a problem."""
     if plan.library_root != lib.root:
         raise ValueError("plan was made for a different library")
     import_id = _resumable_import(lib, plan.dump)
@@ -546,6 +579,8 @@ def execute_plan(
                                       plan.tag_kinds)
                 done += 1
                 if item_id is None:
+                    if tally:
+                        tally(result.moved, result.duplicates_moved, len(result.errors))
                     continue
                 result.moved += 1
                 touched_dirs.add(item.file.path.parent)
@@ -558,6 +593,8 @@ def execute_plan(
                         lib.conn.commit()
                 if progress:
                     progress(done, total, item.file.relpath.as_posix())
+                if tally:
+                    tally(result.moved, result.duplicates_moved, len(result.errors))
         if stopped:
             break
 
@@ -568,13 +605,24 @@ def execute_plan(
                 break
             done += 1
             row = lib.conn.execute(
-                "SELECT id FROM items WHERE rel_path = ? AND deleted_at IS NULL", (dup.duplicate_of,)
+                "SELECT id, sha1 FROM items WHERE rel_path = ? AND deleted_at IS NULL", (dup.duplicate_of,)
             ).fetchone()
             if not row:  # the original did not make it into the library; keep this one for next time
                 result.errors.append(f"{dup.file.path}: original {dup.duplicate_of} not imported; left in dump")
                 continue
+            # _duplicates is emptied by hand, so it must only ever hold true copies: hash again
+            # now, in case the file changed after the scan.
+            try:
+                current = sha1_file(fileops.long_path(dup.file.path))
+            except OSError as exc:
+                result.errors.append(f"{dup.file.path}: {exc}; left in dump")
+                continue
+            if current != row[1]:
+                result.errors.append(f"{dup.file.path}: changed since the scan, no longer a copy of "
+                                     f"{dup.duplicate_of}; left in dump")
+                continue
             target = _duplicate_target(plan.dump, dup.file.relpath)
-            if _logged_move(lib, import_id, dup.file.path, target, dup.file.size, dup.sha1, result.errors) is None:
+            if _logged_move(lib, import_id, dup.file.path, target, dup.file.size, current, result.errors) is None:
                 continue
             _add_folder_tags(lib.conn, row[0], dup.tags, plan.tag_kinds, import_id)
             lib.conn.commit()
@@ -582,11 +630,19 @@ def execute_plan(
             touched_dirs.add(dup.file.path.parent)
             if progress:
                 progress(done, total, dup.file.relpath.as_posix())
+            if tally:
+                tally(result.moved, result.duplicates_moved, len(result.errors))
 
     for d in sorted(touched_dirs, key=lambda p: len(p.parts), reverse=True):
         fileops.remove_empty_dirs(d, plan.dump)
 
     result.status = "interrupted" if stopped else "done"
+    result.check = check_import(lib, plan, import_id)
+    result.errors += [f"COUNT CHECK: {p}" for p in result.check.problems]
+    if not result.check.balanced:
+        result.errors.append(
+            f"COUNT CHECK: {result.check.found} planned, but {result.check.imported} imported + "
+            f"{result.check.duplicates} duplicates + {result.check.left_in_dump} left in the dump")
     count = lib.conn.execute("SELECT COUNT(*) FROM items WHERE import_id = ?", (import_id,)).fetchone()[0]
     lib.conn.execute(
         "UPDATE imports SET status = ?, file_count = ?, finished_at = ? WHERE id = ?",
@@ -594,6 +650,54 @@ def execute_plan(
     )
     lib.conn.commit()
     return result
+
+
+def check_import(lib: Library, plan: ImportPlan, import_id: int) -> ImportCheck:
+    """Account for every file of ``plan`` after ``execute_plan`` (read-only).
+
+    Each planned photo or video must be in exactly one place: in the library (recorded in
+    ``items`` for this import, at its size, and gone from the dump), in ``_duplicates``
+    (a logged move), or still in the dump. A file in none of these, or in two, is a problem.
+    """
+    chk = ImportCheck(found=len(plan.items) + len(plan.duplicates))
+    conn = lib.conn
+
+    def in_dump(path: Path, size: int) -> bool:
+        lp = fileops.long_path(path)
+        return lp.is_file() and lp.stat().st_size == size
+
+    for item in plan.items:
+        f = item.file
+        row = conn.execute(
+            "SELECT rel_path, size FROM items WHERE import_id = ? AND original_relpath = ? AND sha1 IS ? "
+            "AND deleted_at IS NULL", (import_id, f.relpath.as_posix(), item.sha1)).fetchone()
+        still_there = in_dump(f.path, f.size)
+        if row:
+            lp = fileops.long_path(lib.root / row[0])
+            if not lp.is_file() or lp.stat().st_size != row[1]:
+                chk.problems.append(f"{row[0]} is recorded but missing or the wrong size")
+            elif still_there:
+                chk.problems.append(f"{f.relpath.as_posix()} is both in the library ({row[0]}) and in the dump")
+            else:
+                chk.imported += 1
+        elif still_there:
+            chk.left_in_dump += 1
+        else:
+            chk.problems.append(f"{f.relpath.as_posix()} is neither in the library nor in the dump")
+
+    for dup in plan.duplicates:
+        f = dup.file
+        row = conn.execute(
+            "SELECT to_path FROM moves WHERE import_id = ? AND from_path = ? AND moved_at IS NOT NULL "
+            "AND undone_at IS NULL ORDER BY id DESC LIMIT 1", (import_id, str(f.path))).fetchone()
+        still_there = in_dump(f.path, f.size)
+        if row and in_dump(Path(row[0]), f.size) and not still_there:
+            chk.duplicates += 1
+        elif still_there and not row:
+            chk.left_in_dump += 1
+        else:
+            chk.problems.append(f"duplicate {f.relpath.as_posix()} is not where the move log says")
+    return chk
 
 
 # ====================================================================== recovery / undo
@@ -620,7 +724,9 @@ def recover_pending(lib: Library) -> list[str]:
             fileops.remove_empty_dirs(dst.parent, lib.root)
             actions.append(f"moved back to the dump: {src}")
         elif src_ok and dst_ok:
-            if sha1_file(lsrc) != sha1:
+            # Remove the target only if it is provably our (possibly unfinished) copy of the
+            # untouched source. Anything else at that name is not ours to delete.
+            if sha1_file(lsrc) != sha1 or not fileops.is_copy_of(ldst, lsrc):
                 actions.append(f"CHECK BY HAND: both {src} and {dst} exist; left alone")
                 continue
             ldst.unlink()  # our unfinished copy; the verified original is still in the dump
@@ -655,18 +761,7 @@ def undo_import(lib: Library, import_id: int) -> UndoResult:
         src, dst = Path(to), Path(frm)  # moving back
         lsrc = fileops.long_path(src)
         if not lsrc.is_file():
-            try:
-                rel_missing = src.relative_to(lib.root).as_posix()
-            except ValueError:
-                rel_missing = None
-            offloaded = rel_missing and conn.execute(
-                "SELECT 1 FROM items WHERE rel_path = ? AND on_laptop = 0", (rel_missing,)).fetchone()
-            if offloaded:
-                result.errors.append(
-                    f"{src.name} is only on the backup drives (video offloaded); copy it back from a "
-                    f"backup drive to {src} and run undo again")
-            else:
-                result.errors.append(f"missing, cannot move back: {src}")
+            result.errors.append(f"missing, cannot move back: {src}")
             continue
         if fileops.long_path(dst).exists():
             result.errors.append(f"{dst} exists again; not overwriting it with {src}")

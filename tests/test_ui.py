@@ -212,15 +212,15 @@ def test_qml_timeline_loads_without_warnings(controller: LibraryController) -> N
     engine.deleteLater()
 
 
-def test_qml_viewer_opens_photo_and_offloaded_video(controller: LibraryController) -> None:
+def test_qml_viewer_opens_photo_and_video(controller: LibraryController) -> None:
     engine, win, warnings = _load(controller)
     photo = next(i for i in range(controller.count) if controller.details(i)["kind"] == "photo")
     win.setProperty("viewerIndex", photo)
     assert wait_until(lambda: False, timeout=0.5) is False  # let it render
-    # an offloaded video shows the "on your backup drive" card, never a player
+    # videos always play from the laptop
     video = next(i for i in range(controller.count) if controller.details(i)["kind"] == "video")
-    controller.library.conn.execute("UPDATE items SET on_laptop = 0 WHERE id = ?", (controller.itemIdAt(video),))
-    controller.library.conn.commit()
+    url = controller.videoUrl(video)
+    assert Path(url.toLocalFile()) == controller.library.root / controller.details(video)["relPath"]
     win.setProperty("viewerIndex", video)
     wait_until(lambda: False, timeout=0.3)
     win.setProperty("viewerIndex", -1)
@@ -235,7 +235,7 @@ def _drive(tmp_path: Path, name: str) -> Path:
     return d
 
 
-def test_backup_controller_sync_offload_and_play_from_drive(controller: LibraryController, tmp_path: Path) -> None:
+def test_backup_controller_sync_and_verify(controller: LibraryController, tmp_path: Path) -> None:
     a, b = _drive(tmp_path, "usbA"), _drive(tmp_path, "usbB")
     roots: list[Path] = []
     bc = BackupController(controller, roots=lambda: list(roots), poll_ms=0)
@@ -262,20 +262,10 @@ def test_backup_controller_sync_offload_and_play_from_drive(controller: LibraryC
     assert bc.busy
     assert wait_until(lambda: not bc.busy, timeout=30)
     assert "Drive A: copied 14 files" in bc.message and "Drive B: copied 14 files" in bc.message
-    assert "3 videos moved off the laptop" in bc.message
-    assert bc.offloadedCount == 3
+    assert "moved off the laptop" not in bc.message
     assert all(d["copies"] == d["total"] == 14 and d["lastSync"] == "Today" for d in bc.drives)
-    # the offloaded video plays from whichever drive is plugged in
-    controller.kind = "video"
-    url = controller.videoUrl(0)
-    assert url.toLocalFile().startswith(str(a).replace("\\", "/"))
-    roots[:] = [b]
-    bc.probe_now()
-    assert controller.videoUrl(0).toLocalFile().startswith(str(b).replace("\\", "/"))
-    assert controller.details(0)["onDrive"] is True
-    roots[:] = []
-    bc.probe_now()
-    assert controller.videoUrl(0).isEmpty() and controller.details(0)["onDrive"] is False
+    assert all((controller.library.root / controller.details(i)["relPath"]).is_file()
+               for i in range(controller.count))
     # verify in the background
     roots[:] = [a]
     bc.probe_now()

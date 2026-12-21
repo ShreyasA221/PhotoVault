@@ -79,6 +79,18 @@ def main(argv: list[str] | None = None) -> int:
         if not chosen:
             return 1
         root = Path(chosen)
+    from photolib.core.lock import LibraryBusy, LibraryLock
+
+    try:
+        lock = LibraryLock(root).acquire()  # held until the app exits
+    except LibraryBusy as exc:
+        if args.check:
+            args.check.write_text(f"WARNING {exc}\n", encoding="utf-8")
+        else:
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.warning(None, "Photo Library", str(exc))
+        return 1
     if not args.check:
         settings.setValue("library_root", str(root))
 
@@ -104,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     engine._pool.waitForDone(10_000)
     del engine
     lib.close()
+    lock.release()
     return code
 
 

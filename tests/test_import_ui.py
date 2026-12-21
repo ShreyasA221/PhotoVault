@@ -162,3 +162,41 @@ def test_dump_count_follows_the_move(empty: LibraryController, cfg: ImportConfig
     ic.move()
     assert wait_until(lambda: ic.step == "done", timeout=60)
     assert ic.dumpEntries == 1  # only the a6100 thumbnail is left (the duplicate is in _duplicates)
+
+
+def test_status_bar_and_result_dialog(empty: LibraryController, cfg: ImportConfig, tmp_path: Path) -> None:
+    """Each import shows its phase and counts while it runs, and a result dialog at the end."""
+    ic = ImportController(empty, cfg)
+    store = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    engine = create_engine(empty, BackupController(empty, roots=lambda: [], poll_ms=0), ic,
+                           AppSettings(empty.library.root, store))
+    warnings: list[str] = []
+    engine.warnings.connect(lambda ws: warnings.extend(w.toString() for w in ws))
+    engine.load(str(qml_dir() / "Main.qml"))
+    win = engine.rootObjects()[0]
+    win.setProperty("section", "import")
+    bar = win.findChild(QObject, "importStatusBar")
+    phases_seen: set[int] = set()
+    ic.progressChanged.connect(lambda: phases_seen.add(ic.phase))
+    ic.scan()
+    assert wait_until(lambda: bar.property("visible"), timeout=10)
+    assert wait_until(lambda: ic.step == "review", timeout=60)
+    assert {0, 1, 2, 3} <= phases_seen and not bar.property("visible")
+    assert ic.counts["found"] == 15
+    finished = []
+    ic.finished.connect(lambda: finished.append(dict(ic.result)))
+    ic.move()
+    assert wait_until(lambda: finished, timeout=60)
+    assert 4 in phases_seen
+    r = finished[0]
+    assert (r["found"], r["imported"], r["duplicates"], r["left"]) == (15, 14, 1, 0)
+    assert r["videos"] == 3 and r["photos"] == 11 and r["skipped"] == 5 and r["undated"] == 1
+    assert r["checkOk"] and r["checkText"].startswith("Count check passed: all 15 files")
+    assert ic.counts["imported"] == 14 and ic.counts["duplicates"] == 1
+    dialog = win.findChild(QObject, "importResult")
+    assert wait_until(lambda: dialog.property("opened"), timeout=3)
+    assert win.findChild(QObject, "checkText").property("text") == r["checkText"]
+    wait_until(lambda: False, timeout=0.3)
+    assert warnings == []
+    ic.shutdown()
+    engine.deleteLater()

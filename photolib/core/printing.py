@@ -22,6 +22,7 @@ from PIL import Image, ImageCms, ImageOps
 
 from photolib.core.db import Library, now_iso
 from photolib.core.fileops import long_path
+from photolib.core.hashing import sha1_file
 
 try:
     import pillow_heif
@@ -334,20 +335,20 @@ def export(
     result = ExportResult(dest)
     conn = lib.conn
     rows = conn.execute(
-        """SELECT p.id, i.rel_path, i.filename, i.kind, i.on_laptop FROM print_items p
+        """SELECT p.id, i.rel_path, i.filename, i.kind FROM print_items p
            JOIN items i ON i.id = p.item_id WHERE p.status = 'queued' ORDER BY p.id""").fetchall()
     if not rows:
         return result
     long_path(dest).mkdir(parents=True, exist_ok=True)
-    for n, (pid, rel, filename, kind, on_laptop) in enumerate(rows):
+    for n, (pid, rel, filename, kind) in enumerate(rows):
         if should_stop and should_stop():
             result.stopped = True
             break
         if progress:
             progress(n, len(rows), filename)
         src = lib.root / rel
-        if not on_laptop or not long_path(src).is_file():
-            result.failed.append(f"{filename}: the original is not on this laptop")
+        if not long_path(src).is_file():
+            result.failed.append(f"{filename}: the original is missing from the library folder")
             continue
         try:
             img = render_print(src, kind)
@@ -356,8 +357,8 @@ def export(
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
             result.failed.append(f"{filename}: {exc}")
             continue
-        conn.execute("UPDATE print_items SET status = 'exported', exported_at = ?, export_path = ? WHERE id = ?",
-                     (now_iso(), name, pid))
+        conn.execute("UPDATE print_items SET status = 'exported', exported_at = ?, export_path = ?, "
+                     "export_sha1 = ? WHERE id = ?", (now_iso(), name, sha1_file(long_path(dest / name)), pid))
         conn.commit()
         result.exported += 1
     if progress and not result.stopped:
@@ -378,15 +379,19 @@ def mark_printed(conn: sqlite3.Connection, today: date | None = None) -> int:
 
 
 def copies_to_clear(lib: Library, dest: Path | None = None) -> list[Path]:
-    """Our own copies of printed photos that are still in the print folder."""
+    """Our own copies of printed photos still in the print folder, byte for byte as we wrote them.
+
+    A file you edited, or replaced with another under the same name, is not ours any more
+    and is left alone.
+    """
     dest = Path(dest) if dest else print_dir(lib)
     out = []
-    for (name,) in lib.conn.execute(
-            "SELECT export_path FROM print_items WHERE status = 'printed' AND export_path IS NOT NULL"):
-        if not name or Path(name).name != name:
-            continue  # only plain names inside the folder
+    for name, sha1 in lib.conn.execute(
+            "SELECT export_path, export_sha1 FROM print_items WHERE status = 'printed' AND export_path IS NOT NULL"):
+        if not name or Path(name).name != name or not sha1:
+            continue  # only plain names inside the folder, with a known content
         p = dest / name
-        if long_path(p).is_file():
+        if long_path(p).is_file() and sha1_file(long_path(p)) == sha1:
             out.append(p)
     return out
 

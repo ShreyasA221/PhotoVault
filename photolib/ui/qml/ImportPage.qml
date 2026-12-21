@@ -22,9 +22,17 @@ Item {
 
     function n(v) { return (v || 0).toLocaleString(Qt.locale(), "f", 0) }
 
+    Connections {
+        target: importer
+        function onFinished() { resultDialog.open() }
+    }
+
     ScrollView {
         id: scroller
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: statusBar.visible ? statusBar.top : parent.bottom
         contentWidth: availableWidth
         clip: true
 
@@ -607,5 +615,184 @@ Item {
                   + "Videos that are only on the backup drives cannot move back."
         }
         onAccepted: importer.undoImport(importId)
+    }
+
+    // ---------------------------------------------------------- status bar while an import runs
+    Rectangle {
+        id: statusBar
+        objectName: "importStatusBar"
+        visible: importer.busy && importer.phase >= 0
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 56
+        color: Theme.chrome
+        Rectangle { width: parent.width; height: 1; color: Theme.border }
+        // thin progress line along the top edge while moving
+        Rectangle {
+            visible: importer.step === "moving"
+            y: 0
+            height: 2
+            width: parent.width * importer.progress
+            color: Theme.accent
+        }
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 24
+            anchors.rightMargin: 24
+            spacing: 6
+            Repeater {
+                model: importer.phases
+                delegate: RowLayout {
+                    id: ph
+                    required property string modelData
+                    required property int index
+                    readonly property bool done: index < importer.phase
+                    readonly property bool current: index === importer.phase
+                    spacing: 6
+                    Rectangle {
+                        width: 16; height: 16; radius: 8
+                        color: ph.done ? Theme.good : ph.current ? Theme.accent : "transparent"
+                        border.width: ph.done || ph.current ? 0 : 1.5
+                        border.color: Theme.off
+                        Icon { anchors.centerIn: parent; visible: ph.done; path: "M5 12l5 5 9-10"; size: 10; strokeWidth: 3; color: "#102010" }
+                    }
+                    Label {
+                        text: modelData
+                        font.pixelSize: 12
+                        font.weight: ph.current ? Font.DemiBold : Font.Normal
+                        color: ph.current ? Theme.text : ph.done ? Theme.textMuted : Theme.off
+                    }
+                    Label { visible: index < importer.phases.length - 1; text: "›"; color: Theme.off; Layout.leftMargin: 4; Layout.rightMargin: 4 }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                objectName: "importCounts"
+                font.pixelSize: 12
+                color: Theme.textMuted
+                text: {
+                    var c = importer.counts
+                    if (importer.step === "scanning")
+                        return c.found > 0 ? page.n(c.found) + " found" : importer.stage
+                    var parts = [page.n(c.found) + " found", page.n(c.imported) + " imported",
+                                 page.n(c.duplicates) + " duplicates set aside"]
+                    if (c.problems > 0) parts.push(page.n(c.problems) + " left in the dump")
+                    return parts.join("  ·  ")
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- result of an import
+    Dialog {
+        id: resultDialog
+        objectName: "importResult"
+        readonly property var r: importer.result
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: 520
+        title: r.paused ? "Import #" + r.importId + " paused" : "Import #" + r.importId + " finished"
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.6) }
+        topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+        background: Rectangle { color: Theme.field; radius: 8; border.color: "#3d3d3d" }
+
+        ColumnLayout {
+            width: resultDialog.availableWidth
+            spacing: 12
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 24
+                rowSpacing: 6
+                Repeater {
+                    model: [
+                        { label: "Files found", value: resultDialog.r.found },
+                        { label: "Imported into the library", value: resultDialog.r.imported,
+                          note: (resultDialog.r.photos || 0) + " photos, " + (resultDialog.r.videos || 0) + " videos" },
+                        { label: "Duplicates set aside", value: resultDialog.r.duplicates, note: "in _Dump\\_duplicates" },
+                        { label: "Left in the dump", value: resultDialog.r.left, warn: resultDialog.r.left > 0 && !resultDialog.r.paused },
+                        { label: "Skipped (not photos or videos)", value: resultDialog.r.skipped },
+                        { label: "Undated (in Library\\Undated)", value: resultDialog.r.undated },
+                        { label: "Dates with low confidence", value: resultDialog.r.lowConfidence }
+                    ]
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.columnSpan: 2
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: modelData.label; color: Theme.textMuted }
+                        Label { visible: !!modelData.note; text: modelData.note || ""; font.pixelSize: 12; color: Theme.textDim }
+                        Label {
+                            Layout.preferredWidth: 70
+                            horizontalAlignment: Text.AlignRight
+                            text: page.n(modelData.value)
+                            font.weight: Font.DemiBold
+                            color: modelData.warn ? Theme.warn : Theme.text
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: checkLabel.implicitHeight + 20
+                radius: 6
+                visible: resultDialog.r.checkText !== undefined && resultDialog.r.checkText !== ""
+                color: resultDialog.r.checkOk ? "#1e3320" : "#3a3410"
+                border.color: resultDialog.r.checkOk ? "#2f5a33" : "#5c5214"
+                Label {
+                    id: checkLabel
+                    objectName: "checkText"
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    wrapMode: Text.WordWrap
+                    text: resultDialog.r.checkText || ""
+                    color: Theme.text
+                }
+            }
+            Label {
+                visible: resultDialog.r.paused === true
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "The rest is still in the dump. Press Scan to continue; it joins the same import."
+                color: Theme.textMuted
+            }
+            ColumnLayout {
+                visible: (resultDialog.r.problemCount || 0) > 0
+                Layout.fillWidth: true
+                spacing: 2
+                Label {
+                    text: resultDialog.r.problemCount === 1 ? "1 problem" : resultDialog.r.problemCount + " problems"
+                    font.weight: Font.DemiBold
+                    color: Theme.warn
+                }
+                Repeater {
+                    model: (resultDialog.r.problems || []).slice(0, 6)
+                    delegate: Label {
+                        required property string modelData
+                        Layout.fillWidth: true
+                        text: modelData
+                        font.pixelSize: 12
+                        color: Theme.textMuted
+                        elide: Text.ElideMiddle
+                    }
+                }
+                Label {
+                    visible: resultDialog.r.problemCount > 6
+                    text: "The full list is on the Import page."
+                    font.pixelSize: 12
+                    color: Theme.textDim
+                }
+            }
+        }
+        footer: DialogButtonBox {
+            FlatButton {
+                visible: !resultDialog.r.paused
+                variant: "accent"; text: "Show in timeline"
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+            FlatButton { variant: "field"; text: "Close"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+        }
+        onAccepted: page.showTimeline()
     }
 }

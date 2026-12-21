@@ -7,7 +7,7 @@
 
     python -m photolib.cli backup add <drive or folder> --library <root> [--label NAME]
     python -m photolib.cli backup status --library <root>
-    python -m photolib.cli backup sync --library <root> [--drive NAME] [--no-offload]
+    python -m photolib.cli backup sync --library <root> [--drive NAME]
     python -m photolib.cli backup verify --library <root> [--drive NAME]
 """
 
@@ -22,6 +22,7 @@ from pathlib import Path
 from photolib.core import backup
 from photolib.core.config import ImportConfig
 from photolib.core.db import Library
+from photolib.core.lock import LibraryBusy, LibraryLock
 from photolib.core.importer import (
     execute_plan,
     format_report,
@@ -67,7 +68,6 @@ def _parser() -> argparse.ArgumentParser:
     bsub.add_parser("status", help="known drives, last sync, which are plugged in")
     bs = bsub.add_parser("sync", help="copy what is missing to every plugged-in drive, verify each copy")
     bs.add_argument("--drive", help="only this drive (its name)")
-    bs.add_argument("--no-offload", action="store_true", help="keep videos on the laptop")
     bv = bsub.add_parser("verify", help="re-hash every file on the plugged-in drives")
     bv.add_argument("--drive", help="only this drive (its name)")
     for sp in (ba, bsub.choices["status"], bs, bv):
@@ -142,6 +142,11 @@ def _cmd_import(args: argparse.Namespace) -> int:
         print()
         print(f"Import {result.import_id}: {result.status}. Moved {result.moved} files, "
               f"{result.duplicates_moved} duplicates set aside.")
+        chk = result.check
+        if chk is not None:
+            verdict = "OK" if chk.ok else "PROBLEMS"
+            print(f"Count check {verdict}: {chk.found} planned = {chk.imported} imported + "
+                  f"{chk.duplicates} duplicates set aside + {chk.left_in_dump} left in the dump")
         for err in result.errors:
             print(f"  ERROR {err}")
         return 0 if not result.errors else 1
@@ -215,19 +220,17 @@ def _cmd_backup(args: argparse.Namespace) -> int:
             for d in drives:
                 if args.action == "sync":
                     print(f"Syncing {d.target.label} ({d.archive})...")
-                    others = [o for o in backup.find_connected(lib) if o.target.id != d.target.id]
                     try:
-                        r = backup.sync(lib, d, other_drives=others, offload=not args.no_offload,
-                                        should_stop=lambda: stop["requested"], progress=_Progress())
+                        r = backup.sync(lib, d, should_stop=lambda: stop["requested"], progress=_Progress())
                     except backup.NotEnoughSpace as exc:
                         print(f"ERROR {exc}")
                         code = 1
                         continue
                     print()
                     print(f"  copied {r.copied} ({backup.human_size(r.bytes_copied)}), already there {r.adopted}, "
-                          f"moved to _Removed {r.removed}, videos moved off the laptop {r.offloaded}"
+                          f"moved to _Removed {r.removed}"
                           + ("  [stopped; run again to continue]" if r.stopped else ""))
-                    for line in r.failed + r.unavailable:
+                    for line in r.failed:
                         print(f"  ERROR {line}")
                     code |= bool(r.failed or r.stopped)
                 else:
@@ -254,14 +257,22 @@ def _cmd_backup(args: argparse.Namespace) -> int:
 
 
 class _open:
+    """Open the library for one command, holding its lock (one program at a time)."""
+
     def __init__(self, root: Path) -> None:
-        self.lib = Library.open(root)
+        self.lock = LibraryLock(root).acquire()
+        try:
+            self.lib = Library.open(root)
+        except BaseException:
+            self.lock.release()
+            raise
 
     def __enter__(self) -> Library:
         return self.lib
 
     def __exit__(self, *exc: object) -> None:
         self.lib.close()
+        self.lock.release()
 
 
 def _utf8_output() -> None:
@@ -279,7 +290,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     handlers = {"scan": _cmd_scan, "import": _cmd_import, "undo": _cmd_undo, "imports": _cmd_imports,
                 "backup": _cmd_backup}
-    return handlers[args.command](args)
+    try:
+        return handlers[args.command](args)
+    except LibraryBusy as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

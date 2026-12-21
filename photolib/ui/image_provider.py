@@ -91,7 +91,7 @@ class _Provider(QQuickAsyncImageProvider):
 
 class ThumbProvider(_Provider):
     def render(self, media, requested: QSize) -> QImage:
-        path, sha1, kind, _on_laptop = media
+        path, sha1, kind = media
         out = thumbs.ensure_thumbnail(
             path, sha1, kind, self.app_dir / "thumbs", previews_dir=self.app_dir / "previews"
         )
@@ -100,13 +100,12 @@ class ThumbProvider(_Provider):
 
 class FullImageProvider(_Provider):
     def render(self, media, requested: QSize) -> QImage:
-        path, sha1, kind, on_laptop = media
+        path, sha1, kind = media
         w = requested.width() if requested.width() > 0 else FULL_MAX
         h = requested.height() if requested.height() > 0 else FULL_MAX
-        if kind == "video" or not on_laptop:
-            # videos (and offloaded files) show their poster frame
+        if kind == "video":  # videos show their poster frame
             poster = thumbs.poster_path(self.app_dir / "previews", sha1)
-            if not poster.exists() and on_laptop:
+            if not poster.exists():
                 poster = thumbs.ensure_poster(path, sha1, self.app_dir / "previews")
             return pil_to_qimage(thumbs.load_image(poster, (w, h))) if poster and poster.exists() else QImage()
         return pil_to_qimage(thumbs.load_image(path, (min(w, FULL_MAX), min(h, FULL_MAX))))

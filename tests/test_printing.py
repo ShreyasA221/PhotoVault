@@ -244,9 +244,36 @@ def test_old_library_gets_the_print_table(library_root: Path) -> None:
     lib.conn.commit()
     lib.close()
     lib = Library.open(library_root)
-    assert lib.conn.execute("PRAGMA user_version").fetchone()[0] == 2
-    lib.conn.execute("SELECT COUNT(*) FROM print_items").fetchone()
+    assert lib.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    cols = {r[1] for r in lib.conn.execute("PRAGMA table_info(print_items)")}
+    assert {"export_path", "export_sha1"} <= cols
     lib.close()
+
+
+def test_schema_2_library_gets_the_export_hash_column(library_root: Path) -> None:
+    lib = Library.open(library_root)
+    lib.conn.executescript("""
+        DROP TABLE print_items;
+        CREATE TABLE print_items (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, status TEXT NOT NULL,
+            added_at TEXT NOT NULL, exported_at TEXT, printed_at TEXT, export_path TEXT);
+        PRAGMA user_version=2;""")
+    lib.close()
+    lib = Library.open(library_root)
+    assert "export_sha1" in {r[1] for r in lib.conn.execute("PRAGMA table_info(print_items)")}
+    assert lib.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    lib.close()
+
+
+def test_clear_copies_leaves_an_edited_copy(imported: Library) -> None:
+    a, b = _id(imported, "20191027_183205.jpg"), _id(imported, "20191028_091500.jpg")
+    printing.queue(imported.conn, [a, b])
+    printing.export(imported)
+    printing.mark_printed(imported.conn)
+    dest = printing.print_dir(imported)
+    edited = dest / "20191028_091500.jpg"
+    edited.write_bytes(edited.read_bytes() + b"cropped by hand")
+    assert printing.clear_copies(imported) == (1, 1)
+    assert [p.name for p in dest.iterdir()] == ["20191028_091500.jpg"]
 
 
 def test_undo_import_removes_print_history(imported: Library) -> None:
