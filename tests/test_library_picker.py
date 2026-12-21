@@ -181,3 +181,26 @@ def test_program_is_copied_next_to_the_libraries(tmp_path: Path) -> None:
     assert (drive / "_app" / "PySide6" / "Qt6Core.dll").is_file()
     assert not (drive / "Home").exists()
     assert backup.copy_program(app, drive) == []  # nothing changed: nothing copied again
+
+
+def test_picker_shows_photo_and_video_counts_and_sizes(qapp, tmp_path: Path, store) -> None:
+    col = tmp_path / "PhotosLibrary"
+    col.mkdir()
+    picker = PickerController(Collection(col), store)
+    picker.create("Home")
+    lib = Library.open(col / "Home")
+    rows = [("a.jpg", "photo", 3_000_000, None), ("a.arw", "raw", 20_000_000, None),
+            ("b.jpg", "photo", 2_000_000, None), ("c.mp4", "video", 50 * 1024 * 1024, None),
+            ("d.jpg", "photo", 9, "2026-01-01")]  # removed: not counted
+    for n, (name, kind, size, deleted) in enumerate(rows):
+        lib.conn.execute(
+            "INSERT INTO items(rel_path, filename, original_name, original_relpath, kind, size, sha1, added_at, deleted_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, '2026-01-01', ?)", (name, name, name, name, kind, size, f"{n:040d}", deleted))
+    raw_id = lib.conn.execute("SELECT id FROM items WHERE filename = 'a.arw'").fetchone()[0]
+    lib.conn.execute("UPDATE items SET paired_raw_id = ? WHERE filename = 'a.jpg'", (raw_id,))
+    lib.conn.commit()
+    lib.close()
+    picker.refresh()
+    (row,) = picker.libraries
+    assert (row["photos"], row["videos"]) == ("2", "1")  # the RAW + JPG pair is one photo
+    assert row["photoSize"] == "23.8 MB" and row["videoSize"] == "50.0 MB"

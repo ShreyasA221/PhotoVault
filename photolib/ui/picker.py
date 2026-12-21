@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QSettings, Signal, Slot
 
+from photolib.core.backup import human_size
 from photolib.core.lock import LibraryBusy, LibraryLock
 from photolib.ui.collection import Collection, is_library
 
@@ -35,8 +36,12 @@ class PickerController(QObject):
                 "name": lib.name,
                 "backupCopy": lib.backup_copy,
                 "last": str(lib.path) == last,
-                "detail": ("Backup copy · view only · " if lib.backup_copy else "")
-                          + (f"{lib.items:,} items" if lib.items is not None else "can't be read"),
+                "photos": f"{lib.photos:,}" if lib.counts else "–",
+                "videos": f"{lib.videos:,}" if lib.counts else "–",
+                "photoSize": human_size(lib.photo_bytes) if lib.counts else "",
+                "videoSize": human_size(lib.video_bytes) if lib.counts else "",
+                "detail": "Backup copy · view only" if lib.backup_copy
+                          else ("" if lib.counts else "Its database can't be read"),
             }
             for lib in self._c.libraries()
         ]

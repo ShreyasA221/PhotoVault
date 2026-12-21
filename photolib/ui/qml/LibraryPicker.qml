@@ -55,7 +55,7 @@ ApplicationWindow {
                 required property var modelData
                 required property int index
                 width: ListView.view ? ListView.view.width - 4 : 0
-                height: 68
+                height: 84
                 hoverEnabled: true
                 Accessible.name: "Open " + modelData.name
                 onClicked: picker.open(modelData.path)
@@ -72,8 +72,27 @@ ApplicationWindow {
                         spacing: 2
                         Label { text: card.modelData.name; font.pixelSize: 16; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                         Label { text: card.modelData.path; font.pixelSize: 12; color: Theme.textDim; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                        Label { visible: text !== ""; text: card.modelData.detail; font.pixelSize: 12; color: card.modelData.backupCopy ? Theme.warn : Theme.textDim }
                     }
-                    Label { text: card.modelData.detail; font.pixelSize: 12; color: Theme.textDim }
+                    // photo and video counts, big enough to read at a glance
+                    Repeater {
+                        model: [{ n: card.modelData.photos, label: "photos", size: card.modelData.photoSize, icon: Icons.timeline },
+                                { n: card.modelData.videos, label: "videos", size: card.modelData.videoSize, icon: Icons.videos }]
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            Layout.preferredWidth: 96
+                            Layout.rightMargin: 6
+                            spacing: 0
+                            Label { Layout.alignment: Qt.AlignHCenter; text: modelData.n; font.pixelSize: 18; font.weight: Font.DemiBold }
+                            RowLayout {
+                                Layout.alignment: Qt.AlignHCenter
+                                spacing: 4
+                                Icon { path: modelData.icon; size: 12; color: Theme.textDim }
+                                Label { text: modelData.label; font.pixelSize: 11; color: Theme.textDim }
+                            }
+                            Label { Layout.alignment: Qt.AlignHCenter; text: modelData.size; font.pixelSize: 11; color: Theme.textDim }
+                        }
+                    }
                 }
             }
 

@@ -30,8 +30,24 @@ _NOT_LIBRARIES = {"_app"}
 @dataclass(frozen=True)
 class LibraryInfo:
     path: Path
-    items: int | None  # None: its database can't be read
+    counts: tuple[int, int, int, int] | None  # (photos, videos, photo bytes, video bytes); None: unreadable
     backup_copy: bool  # a copy on a backup drive: view only
+
+    @property
+    def photos(self) -> int | None:
+        return self.counts[0] if self.counts else None
+
+    @property
+    def videos(self) -> int | None:
+        return self.counts[1] if self.counts else None
+
+    @property
+    def photo_bytes(self) -> int | None:
+        return self.counts[2] if self.counts else None
+
+    @property
+    def video_bytes(self) -> int | None:
+        return self.counts[3] if self.counts else None
 
     @property
     def name(self) -> str:
@@ -42,15 +58,23 @@ def is_library(folder: Path) -> bool:
     return (Path(folder) / APP_DIR / DB_NAME).is_file()
 
 
-def item_count(folder: Path) -> int | None:
-    """Read without opening the library for writing, so it works while another window has it open."""
+def media_counts(folder: Path) -> tuple[int, int, int, int] | None:
+    """(photos, videos, photo bytes, video bytes) as the timeline counts them (a RAW + JPG pair is
+    one photo, its size both files' together). Read without
+    opening the library for writing, so it works while another window has it open."""
     db = Path(folder) / APP_DIR / DB_NAME
     try:
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
-            return conn.execute(
-                "SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND id NOT IN "
+            photos, videos = conn.execute(
+                "SELECT COALESCE(SUM(kind != 'video'), 0), COALESCE(SUM(kind = 'video'), 0) FROM items "
+                "WHERE deleted_at IS NULL AND id NOT IN "
                 "(SELECT paired_raw_id FROM items WHERE paired_raw_id IS NOT NULL)"
-            ).fetchone()[0]
+            ).fetchone()
+            photo_bytes, video_bytes = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN kind != 'video' THEN size END), 0), "
+                "COALESCE(SUM(CASE WHEN kind = 'video' THEN size END), 0) "
+                "FROM items WHERE deleted_at IS NULL").fetchone()
+            return int(photos), int(videos), int(photo_bytes), int(video_bytes)
     except sqlite3.Error:
         return None
 
@@ -84,7 +108,7 @@ class Collection:
         out = []
         for d in sorted(self.root.iterdir(), key=lambda p: p.name.casefold()):
             if d.is_dir() and d.name not in _NOT_LIBRARIES and is_library(d):
-                out.append(LibraryInfo(d, item_count(d), is_backup_copy(d)))
+                out.append(LibraryInfo(d, media_counts(d), is_backup_copy(d)))
         return out
 
     def create(self, name: str) -> Path:
