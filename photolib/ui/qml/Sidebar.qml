@@ -19,6 +19,43 @@ Rectangle {
         anchors.bottomMargin: 16
         spacing: 4
 
+        // Which library this is, and the way back to the library picker
+        AbstractButton {
+            id: libSwitch
+            objectName: "switchLibrary"
+            Layout.fillWidth: true
+            Layout.bottomMargin: 10
+            implicitHeight: 48
+            hoverEnabled: true
+            Accessible.name: "Library " + library.libraryName + ". Switch library"
+            onClicked: appSettings.switchLibrary()
+            ToolTip.visible: hovered
+            ToolTip.delay: 500
+            ToolTip.text: "Switch to another library"
+            background: Rectangle {
+                radius: 6
+                color: libSwitch.hovered ? Theme.hover : "transparent"
+                border.width: libSwitch.visualFocus ? 2 : 0
+                border.color: Theme.accent
+            }
+            contentItem: RowLayout {
+                spacing: 10
+                Icon { Layout.leftMargin: 8; path: library.readOnly ? Icons.drive : Icons.logo; size: 20; color: Theme.accent }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Label { text: library.libraryName; font.pixelSize: 15; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Label {
+                        text: library.readOnly ? "Backup copy · view only" : "Switch library"
+                        font.pixelSize: 11
+                        color: library.readOnly ? Theme.warn : Theme.textDim
+                        Layout.fillWidth: true
+                    }
+                }
+                Icon { Layout.rightMargin: 6; path: Icons.chevronDown; size: 14; color: Theme.textDim; strokeWidth: 2 }
+            }
+        }
+
         NavItem { text: "Timeline"; iconPath: Icons.timeline; active: root.section === "timeline"; onClicked: root.navigate("timeline") }
         NavItem { text: "Albums"; iconPath: Icons.albums; active: root.section === "albums"; onClicked: root.navigate("albums") }
         NavItem { text: "People"; iconPath: Icons.people; active: root.section === "people"; onClicked: root.navigate("people") }
@@ -81,10 +118,11 @@ Rectangle {
         Item { Layout.fillHeight: true; Layout.minimumHeight: 24 }
 
         FlatButton {
+            visible: !library.readOnly  // a backup copy on a drive is view only
             Layout.fillWidth: true
             implicitHeight: 40
             variant: "accent"
-            text: importer.busy && importer.step === "moving" ? "Importing…" : "Import from dump"
+            text: importer.busy && importer.step === "moving" ? "Importing…" : "Import from Inbox"
             iconPath: Icons.importIcon
             tip: importer.dumpEntries > 0 ? "Photos and videos are waiting in " + importer.dumpPath
                                           : "Drop folders into " + importer.dumpPath + ", then import them"

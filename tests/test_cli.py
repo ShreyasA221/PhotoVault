@@ -76,7 +76,7 @@ def test_backup_commands(sample_dump: Path, library_root: Path, tmp_path: Path, 
     assert "Drive A is a backup drive" in capsys.readouterr().out
     assert cli.main(["backup", "sync", "--library", lib]) == 0
     out = capsys.readouterr().out
-    assert "copied 14" in out and "moved to _Removed 0" in out
+    assert "copied 14" in out and "moved to Removed 0" in out
     assert cli.main(["backup", "verify", "--library", lib, "--drive", "drive a"]) == 0
     assert "14 good, 0 missing, 0 damaged" in capsys.readouterr().out
     assert cli.main(["backup", "status", "--library", lib]) == 0

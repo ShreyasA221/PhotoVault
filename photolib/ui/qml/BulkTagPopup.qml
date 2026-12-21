@@ -23,6 +23,28 @@ Popup {
             font.pixelSize: 16
             font.weight: Font.DemiBold
         }
+        // The kind comes first: it applies to the tags typed after it
+        RowLayout {
+            spacing: 8
+            Label { text: "Tag as"; font.pixelSize: 13; color: Theme.textDim }
+            ComboBox {
+                id: kindBox
+                objectName: "bulkKind"
+                model: library.tagKinds
+                textRole: "label"
+                valueRole: "key"
+                implicitHeight: 32
+                Component.onCompleted: currentIndex = indexOfValue(popup.newKind)
+                onActivated: popup.newKind = currentValue
+            }
+            Label {
+                Layout.fillWidth: true
+                text: popup.newKind === "other" ? "" : "An existing tag with this name becomes a " + kindBox.currentText + " too"
+                font.pixelSize: 12
+                color: Theme.textDim
+                wrapMode: Text.WordWrap
+            }
+        }
         TagInput {
             id: input
             Layout.fillWidth: true
@@ -32,21 +54,6 @@ Popup {
                 var stored = library.tagSelection([name], popup.newKind)
                 popup.added = popup.added.concat(stored)
             }
-        }
-        RowLayout {
-            spacing: 8
-            Label { text: "New tags are"; font.pixelSize: 12; color: Theme.textDim }
-            ComboBox {
-                id: kindBox
-                model: library.tagKinds
-                textRole: "label"
-                valueRole: "key"
-                implicitHeight: 30
-                font.pixelSize: 12
-                Component.onCompleted: currentIndex = indexOfValue(popup.newKind)
-                onActivated: popup.newKind = currentValue
-            }
-            Label { text: "(existing tags keep their kind)"; font.pixelSize: 12; color: Theme.textDim }
         }
         Flow {
             Layout.fillWidth: true

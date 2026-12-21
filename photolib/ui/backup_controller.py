@@ -74,8 +74,8 @@ class BackupController(QObject):
         """Look for plugged-in drives (on a worker thread)."""
         if self._probing:
             return
-        targets = backup.list_targets(self._lib.conn)
-        tails = backup.known_tails(self._lib.conn)
+        targets = [] if self._lib.is_backup_copy else backup.list_targets(self._lib.conn)
+        tails = backup.known_tails(self._lib.conn, self._lib.root)
         if not targets:
             self._on_probed([])
             return

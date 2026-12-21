@@ -25,7 +25,7 @@ from photolib.core.importer import execute_plan, plan_import, recover_pending
 from tests.conftest import SAMPLE_DUPLICATES, SAMPLE_EXPECTED, SAMPLE_SIDECARS
 
 REPO = Path(__file__).resolve().parents[1]
-DUP_TARGET = "_Dump/_duplicates/" + next(iter(SAMPLE_DUPLICATES))
+DUP_TARGET = "Inbox/Duplicates/" + next(iter(SAMPLE_DUPLICATES))
 MOVES_IN_SAMPLE = len(SAMPLE_EXPECTED) + len(SAMPLE_SIDECARS) + len(SAMPLE_DUPLICATES)  # 16
 
 
@@ -166,7 +166,7 @@ def test_recovery_never_deletes_a_file_it_did_not_write(library_root: Path, tmp_
     src = tmp_path / "dump" / "a.jpg"
     src.parent.mkdir()
     src.write_bytes(b"the photo being imported")
-    dst = library_root / "Library" / "2020" / "2020-01" / "20200101_000000.jpg"
+    dst = library_root / "Photos" / "2020" / "2020-01" / "20200101_000000.jpg"
     dst.parent.mkdir(parents=True)
     dst.write_bytes(b"a different photo already there")
     with closing(Library.open(library_root)) as lib:
@@ -184,7 +184,7 @@ def test_recovery_removes_its_own_unfinished_copy(library_root: Path, tmp_path: 
     src = tmp_path / "dump" / "a.jpg"
     src.parent.mkdir()
     src.write_bytes(b"0123456789" * 1000)
-    dst = library_root / "Library" / "x.jpg"
+    dst = library_root / "Photos" / "x.jpg"
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(src.read_bytes()[:4000])  # half-written copy
     with closing(Library.open(library_root)) as lib:

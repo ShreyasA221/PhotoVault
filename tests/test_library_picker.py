@@ -1,8 +1,10 @@
-"""Several libraries on one computer: the list, the picker, names kept per library."""
+"""The collection folder (PhotosLibrary\\ with Home\\, Prajakta Mobile\\ ...), the picker, and
+libraries opened from a backup drive (view only)."""
 
 from __future__ import annotations
 
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -14,9 +16,12 @@ from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
 from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 
-from photolib.core.db import Library  # noqa: E402
+from photolib.core import backup, printing  # noqa: E402
+from photolib.core.config import ImportConfig  # noqa: E402
+from photolib.core.db import Library, OldLayout, ReadOnlyLibrary  # noqa: E402
+from photolib.core.importer import execute_plan, plan_import  # noqa: E402
 from photolib.core.lock import LibraryLock  # noqa: E402
-from photolib.ui.library_list import LAST_KEY, LibraryList, read_info  # noqa: E402
+from photolib.ui.collection import Collection, check_name  # noqa: E402
 from photolib.ui.main import qml_dir  # noqa: E402
 from photolib.ui.models import LibraryController  # noqa: E402
 from photolib.ui.picker import PickerController  # noqa: E402
@@ -33,80 +38,55 @@ def store(tmp_path: Path) -> QSettings:
     return QSettings(str(tmp_path / "app.ini"), QSettings.IniFormat)
 
 
-def _folder(tmp_path: Path, name: str) -> Path:
-    d = tmp_path / name
-    d.mkdir()
-    return d
-
-
-def test_create_two_libraries_with_their_own_names(qapp, tmp_path: Path, store: QSettings) -> None:
-    picker = PickerController(LibraryList(store))
+def test_new_libraries_are_folders_in_the_collection(qapp, tmp_path: Path, store: QSettings) -> None:
+    col = tmp_path / "PhotosLibrary"
+    col.mkdir()
+    (col / "_app").mkdir()  # the program's own folder is never a library
+    (col / "Notes").mkdir()  # nor is any other folder
+    picker = PickerController(Collection(col), store)
     assert picker.libraries == []
-    mine, hers = _folder(tmp_path, "PhotoLibrary"), _folder(tmp_path, "Prajakta_PhotoLib")
-    assert picker.create(str(mine), "") == ""
-    assert picker.create(hers.as_uri(), "Prajakta") == ""  # FolderDialog gives file: URLs
-    names = {r["name"] for r in picker.libraries}
-    assert names == {"PhotoLibrary", "Prajakta"}  # unnamed: the folder name
-    for d in (mine, hers):
-        assert (d / ".photoapp" / "library.db").is_file() and (d / "Library").is_dir()
-    # the name is stored in the library itself, not in the app settings
-    assert read_info(hers) == ("Prajakta", 0)
-    lib = Library.open(hers)
-    assert LibraryController(lib).libraryName == "Prajakta"
+    assert picker.create("Home") == "" and picker.create("Prajakta Mobile") == ""
+    assert [r["name"] for r in picker.libraries] == ["Home", "Prajakta Mobile"]
+    for name in ("Home", "Prajakta Mobile"):
+        assert (col / name / ".photoapp" / "library.db").is_file() and (col / name / "Photos").is_dir()
+    assert "already" in picker.create("home")  # Windows names ignore case
+    assert picker.create("a/b") != "" and picker.create("") != "" and picker.create(".x") != ""
+    assert check_name("CON") != "" and check_name("Trip 2024") == ""
+    lib = Library.open(col / "Prajakta Mobile")
+    assert LibraryController(lib).libraryName == "Prajakta Mobile"
     lib.close()
 
 
-def test_open_marks_recent_and_refuses_a_library_open_elsewhere(qapp, tmp_path: Path, store: QSettings) -> None:
-    libs = LibraryList(store)
-    picker = PickerController(libs)
-    a, b = _folder(tmp_path, "A"), _folder(tmp_path, "B")
-    picker.create(str(a), "A")
-    picker.create(str(b), "B")
+def test_open_refuses_a_library_open_elsewhere_and_remembers_the_last(qapp, tmp_path: Path, store) -> None:
+    col = tmp_path / "PhotosLibrary"
+    col.mkdir()
+    picker = PickerController(Collection(col), store)
+    picker.create("A")
+    picker.create("B")
     chosen: list[str] = []
     picker.chosen.connect(chosen.append)
-    with LibraryLock(b):  # B is open in another window
-        assert "already open" in picker.open(str(b))
-        assert chosen == [] and picker.choice is None
-    assert picker.open(str(a)) == "" and chosen == [str(a)] and picker.choice == a
-    libs.opened(a)
-    assert [k.name for k in libs.entries()][0] == "A"  # most recent first
-    assert Path(store.value(LAST_KEY)) == a.resolve()
+    with LibraryLock(col / "B"):  # B is open in another window
+        assert "already open" in picker.open(str(col / "B"))
+    assert chosen == [] and picker.choice is None
+    assert picker.open(str(col / "A")) == "" and picker.choice == col / "A"
+    picker.refresh()
+    assert [r["last"] for r in picker.libraries] == [True, False]
 
 
-def test_add_existing_rename_and_forget(qapp, tmp_path: Path, store: QSettings) -> None:
-    lib_dir = _folder(tmp_path, "Old")
-    Library.open(lib_dir).close()
-    picker = PickerController(LibraryList(store))
-    assert "not a photo library" in picker.addExisting(str(_folder(tmp_path, "Plain")))
-    assert picker.addExisting(str(lib_dir)) == ""
-    assert picker.rename(str(lib_dir), "  Family  ") == ""
-    assert picker.create(str(lib_dir), "Family photos") == ""  # naming an existing library works too
-    assert [r["name"] for r in picker.libraries] == ["Family photos"]
-    assert picker.rename(str(lib_dir), "Family") == ""
-    assert [r["name"] for r in picker.libraries] == ["Family"]
-    picker.forget(str(lib_dir))
-    assert picker.libraries == [] and (lib_dir / ".photoapp" / "library.db").is_file()  # files untouched
-
-
-def test_older_versions_last_library_is_kept(qapp, tmp_path: Path, store: QSettings) -> None:
-    old = _folder(tmp_path, "PhotoLibrary")
-    Library.open(old).close()
-    store.setValue(LAST_KEY, str(old))
-    assert [k.path for k in LibraryList(store).entries()] == [old]
-
-
-def test_missing_folder_is_shown_but_not_openable(qapp, tmp_path: Path, store: QSettings) -> None:
-    libs = LibraryList(store)
-    libs.add(tmp_path / "unplugged")
-    picker = PickerController(libs)
-    row = picker.libraries[0]
-    assert not row["available"] and "not found" in row["detail"]
-    assert "not a photo library" in picker.open(row["path"])
+def test_a_test_version_library_is_refused_with_a_clear_message(tmp_path: Path) -> None:
+    old = tmp_path / "Old"
+    (old / "Library").mkdir(parents=True)
+    (old / ".photoapp").mkdir()
+    sqlite3.connect(old / ".photoapp" / "library.db").close()
+    with pytest.raises(OldLayout, match="test version"):
+        Library.open(old)
 
 
 def test_picker_qml_loads_without_warnings(qapp, tmp_path: Path, store: QSettings) -> None:
-    picker = PickerController(LibraryList(store))
-    picker.create(str(_folder(tmp_path, "Mine")), "Mine")
+    col = tmp_path / "PhotosLibrary"
+    col.mkdir()
+    picker = PickerController(Collection(col), store)
+    picker.create("Home")
     engine = QQmlApplicationEngine()
     warnings: list[str] = []
     engine.warnings.connect(lambda ws: warnings.extend(w.toString() for w in ws))
@@ -121,3 +101,83 @@ def test_picker_qml_loads_without_warnings(qapp, tmp_path: Path, store: QSetting
         root.deleteLater()
     QCoreApplication.processEvents()
     engine.deleteLater()
+
+
+# ------------------------------------------------------------------ the drive: same tree, view only
+
+
+@pytest.fixture
+def synced(qapp, sample_dump: Path, library_root: Path, cfg: ImportConfig, tmp_path: Path):
+    """The Home library imported and synced to drive E."""
+    lib = Library.open(library_root)
+    execute_plan(plan_import(sample_dump, lib, cfg), lib, cfg)
+    drive_root = tmp_path / "E"
+    drive_root.mkdir()
+    target = backup.add_target(lib, drive_root)
+    drive = backup.ConnectedDrive(target, backup.archive_for(drive_root, lib.root))
+    result = backup.sync(lib, drive)
+    assert not result.failed, result.failed
+    yield lib, drive_root, drive
+    lib.close()
+
+
+def test_drive_holds_the_same_tree(synced) -> None:
+    lib, drive_root, drive = synced
+    copy = drive_root / "PhotosLibrary" / "Home"
+    assert drive.archive == copy
+    assert (copy / ".photoapp" / "library.db").is_file()  # browsable on its own
+    assert (copy / ".backup" / "drive-id").is_file()
+    assert sorted(p.relative_to(copy).as_posix() for p in (copy / "Photos").rglob("*") if p.is_file()) == \
+        sorted(p.relative_to(lib.root).as_posix() for p in lib.library_dir.rglob("*") if p.is_file())
+    assert not (copy / "Inbox").exists() and not (copy / "Prints").exists()
+    # the picker on the drive sees it as a view-only backup copy
+    row = PickerController(Collection(drive_root / "PhotosLibrary")).libraries[0]
+    assert row["name"] == "Home" and row["backupCopy"] and "view only" in row["detail"]
+
+
+def test_drive_copy_opens_view_only(synced) -> None:
+    lib, _drive_root, drive = synced
+    copy = Library.open(drive.archive)
+    try:
+        assert copy.is_backup_copy
+        c = LibraryController(copy)
+        assert c.readOnly and c.count == LibraryController(lib).count
+        notices: list[str] = []
+        c.printNotice.connect(notices.append)
+        c.selectAll()  # selecting and browsing work
+        assert c.tagSelection(["Nope"], "people") == [] and notices  # changes are refused
+        c.toggleMonth(0)  # folding works, it just isn't saved
+        with pytest.raises(sqlite3.OperationalError):
+            copy.conn.execute("INSERT INTO tags(name) VALUES ('x')")
+        with pytest.raises(ReadOnlyLibrary):
+            printing.export(copy)
+        with pytest.raises(ReadOnlyLibrary):
+            backup.sync(copy, drive)
+    finally:
+        copy.close()
+    # browsing the drive left no SQLite working files beside its database
+    assert not list((drive.archive / ".photoapp").glob("library.db-*"))
+
+
+def test_sync_waits_while_the_drive_copy_is_open(synced) -> None:
+    lib, _drive_root, drive = synced
+    with LibraryLock(drive.archive):  # the drive copy is open in a window
+        with pytest.raises(backup.BackupError, match="open in a window"):
+            backup.sync(lib, drive)
+    assert not backup.sync(lib, drive).failed
+
+
+def test_program_is_copied_next_to_the_libraries(tmp_path: Path) -> None:
+    app = tmp_path / "laptop" / "PhotosLibrary"
+    (app / "_app" / "PySide6").mkdir(parents=True)
+    (app / "PhotosLibrary.exe").write_bytes(b"exe")
+    (app / "photolib.exe").write_bytes(b"cli")
+    (app / "_app" / "PySide6" / "Qt6Core.dll").write_bytes(b"dll")
+    (app / "Home").mkdir()  # libraries are not program files
+    (app / "Home" / "secret.jpg").write_bytes(b"x")
+    drive = tmp_path / "E" / "PhotosLibrary"
+    assert backup.copy_program(app, drive) == []
+    assert (drive / "PhotosLibrary.exe").read_bytes() == b"exe"
+    assert (drive / "_app" / "PySide6" / "Qt6Core.dll").is_file()
+    assert not (drive / "Home").exists()
+    assert backup.copy_program(app, drive) == []  # nothing changed: nothing copied again

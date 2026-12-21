@@ -48,7 +48,7 @@ def _scan(ic: ImportController) -> None:
 def test_scan_review_pause_resume_and_undo(empty: LibraryController, cfg: ImportConfig) -> None:
     ic = ImportController(empty, cfg)
     assert ic.step == "start" and ic.dumpEntries > 0
-    assert Path(ic.dumpPath) == empty.library.root / "_Dump"
+    assert Path(ic.dumpPath) == empty.library.root / "Inbox"
     _scan(ic)
     s = ic.summary
     assert (s["toMove"], s["duplicates"], s["undated"], s["months"]) == (14, 1, 1, 6)
@@ -116,14 +116,10 @@ def test_dump_path_setting(empty: LibraryController, cfg: ImportConfig, tmp_path
 
 
 def test_switch_library_starts_the_picker(qapp, tmp_path: Path) -> None:  # noqa: F811
-    from photolib.ui.app_settings import picker_command
-
-    launched: list = []
-    a = AppSettings(tmp_path, QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
-                    launcher=lambda *cmd: launched.append(cmd) or False)
-    assert a.switchLibrary() != ""  # could not start: says so, and this window stays open
-    program, args, _cwd = launched[0]
-    assert (program, args) == picker_command()[:2] and "--library" not in args
+    a = AppSettings(tmp_path, QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    assert not a.switch_requested
+    a.switchLibrary()  # ends this library's window; main() then shows the picker again
+    assert a.switch_requested
 
 
 def test_qml_import_screen(empty: LibraryController, cfg: ImportConfig, tmp_path: Path) -> None:
@@ -161,7 +157,7 @@ def test_dump_count_follows_the_move(empty: LibraryController, cfg: ImportConfig
     _scan(ic)
     ic.move()
     assert wait_until(lambda: ic.step == "done", timeout=60)
-    assert ic.dumpEntries == 1  # only the a6100 thumbnail is left (the duplicate is in _duplicates)
+    assert ic.dumpEntries == 1  # only the a6100 thumbnail is left (the duplicate is in Duplicates)
 
 
 def test_status_bar_and_result_dialog(empty: LibraryController, cfg: ImportConfig, tmp_path: Path) -> None:

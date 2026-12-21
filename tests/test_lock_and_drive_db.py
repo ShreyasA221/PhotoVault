@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from photolib.core import backup
-from photolib.core.backup import ARCHIVE_DIR, DB_HISTORY_DIR, DB_HISTORY_KEEP, REMOVED_DIR, REMOVED_LOG
+from photolib.core.backup import DB_HISTORY_DIR, DB_HISTORY_KEEP, REMOVED_DIR, REMOVED_LOG
 from photolib.core.config import ImportConfig
 from photolib.core.db import Library
 from photolib.core.importer import execute_plan, plan_import
@@ -81,7 +81,7 @@ def test_previous_database_copies_are_kept(imported: Library, drive: backup.Conn
         backup.copy_database(imported, drive.archive)
     history = sorted(p.name for p in (drive.archive / DB_HISTORY_DIR).iterdir())
     assert history == ["library-20260102-000000.db", "library-20260103-000000.db", "library-20260104-000000.db"]
-    with closing(sqlite3.connect(drive.archive / "library.db")) as c:
+    with closing(sqlite3.connect(drive.archive / backup.DB_COPY)) as c:
         assert c.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 14
     assert DB_HISTORY_KEEP == 10  # the real setting
 
@@ -89,14 +89,14 @@ def test_previous_database_copies_are_kept(imported: Library, drive: backup.Conn
 def test_damaged_database_never_replaces_the_drive_copy(
         imported: Library, drive: backup.ConnectedDrive, monkeypatch) -> None:
     backup.sync(imported, drive)
-    good = (drive.archive / "library.db").read_bytes()
+    good = (drive.archive / backup.DB_COPY).read_bytes()
     monkeypatch.setattr(backup, "_integrity_problems", lambda db: ["row 7 missing from index items_rel"])
     imported.conn.execute("UPDATE items SET camera = 'changed'")
     imported.conn.commit()
     before = imported.conn.execute("SELECT last_sync_at FROM backup_targets").fetchone()[0]
     res = backup.sync(imported, drive)
     assert any("integrity check" in f for f in res.failed)
-    assert (drive.archive / "library.db").read_bytes() == good
+    assert (drive.archive / backup.DB_COPY).read_bytes() == good
     assert not list(drive.archive.glob("*.photoapp-partial"))
     assert imported.conn.execute("SELECT last_sync_at FROM backup_targets").fetchone()[0] == before
 
@@ -125,9 +125,9 @@ def test_read_only_files_are_writable_in_the_library(
     with closing(Library.open(library_root)) as lib:
         result = execute_plan(plan_import(sample_dump, lib, cfg), lib, cfg)
     assert result.check.ok and not result.errors
-    moved = library_root / "Library/2019/2019-10/20191001_000000.jpg"
+    moved = library_root / "Photos/2019/2019-10/20191001_000000.jpg"
     assert os.stat(moved).st_mode & stat.S_IWRITE
-    set_aside = sample_dump / "_duplicates" / "Backup" / "Diwali pics" / "DSC01234.JPG"
+    set_aside = sample_dump / "Duplicates" / "Backup" / "Diwali pics" / "DSC01234.JPG"
     assert not os.stat(set_aside).st_mode & stat.S_IWRITE  # the user's duplicate keeps its flag
     os.chmod(set_aside, stat.S_IWRITE | stat.S_IREAD)
 

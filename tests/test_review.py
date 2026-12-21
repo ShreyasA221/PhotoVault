@@ -92,7 +92,7 @@ def test_camera_clock_offset_is_suggested_and_applied(dump: Path, lib: Library, 
     review.apply_review(plan, lib, lib.tag_ignore(), choices)
     shifted = [i for i in plan.items if i.file.path.name.startswith("DSC0100")]
     assert all(i.date.taken_at.year == 2018 and i.date.source == "clock_fixed" for i in shifted)
-    assert sorted(i.target_rel for i in shifted)[0] == "Library/2018/2018-12/20181220_100000.jpg"
+    assert sorted(i.target_rel for i in shifted)[0] == "Photos/2018/2018-12/20181220_100000.jpg"
     # other folders untouched
     home = next(i for i in plan.items if i.file.path.name == "DSC02000.JPG")
     assert home.date.taken_at == datetime(2019, 1, 1, 9, 0)

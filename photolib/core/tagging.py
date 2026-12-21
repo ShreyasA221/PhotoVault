@@ -54,8 +54,12 @@ def _with_raws(conn: sqlite3.Connection, item_ids: Iterable[int]) -> list[int]:
 
 
 def _ensure(conn: sqlite3.Connection, name: str, kind: str) -> tuple[int, str]:
-    row = conn.execute("SELECT id, name FROM tags WHERE name = ?", (name,)).fetchone()
+    row = conn.execute("SELECT id, name, kind FROM tags WHERE name = ?", (name,)).fetchone()
     if row:
+        # Tagging someone as a Person (or a Place, an Event) makes the tag that kind even if it
+        # already existed, e.g. from a folder name. "Other" never downgrades; sources stay sources.
+        if kind != "other" and row[2] not in (kind, "source"):
+            conn.execute("UPDATE tags SET kind = ? WHERE id = ?", (kind, row[0]))
         return row[0], row[1]
     return conn.execute("INSERT INTO tags(name, kind) VALUES (?, ?)", (name, kind)).lastrowid, name
 
@@ -63,7 +67,8 @@ def _ensure(conn: sqlite3.Connection, name: str, kind: str) -> tuple[int, str]:
 def add_tags(
     conn: sqlite3.Connection, item_ids: Sequence[int], names: Iterable[str], *, kind: str = "other"
 ) -> list[str]:
-    """Add tags (created if new, with ``kind``) to items. Returns the tag names as stored."""
+    """Add tags to items. New tags get ``kind``; an existing tag takes ``kind`` too unless it is
+    "other" (see ``_ensure``). Returns the tag names as stored."""
     if kind not in TAG_KINDS:
         raise ValueError(f"unknown tag kind {kind!r}")
     targets = _with_raws(conn, item_ids)

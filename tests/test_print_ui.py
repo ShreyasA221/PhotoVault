@@ -81,7 +81,7 @@ def test_print_controller_export_mark_and_clear(controller: LibraryController, t
         c.togglePrint(_index(c, name))
     assert pc.queuedCount == 2 and pc.lowResCount == 2  # the generated samples are tiny
     assert pc.entries.rowCount() == 2
-    assert "outside the Library" in pc.setPrintFolder(str(c.library.root / "Library" / "x"))
+    assert "outside the Library" in pc.setPrintFolder(str(c.library.root / "Photos" / "x"))
     assert pc.setPrintFolder("relative") != ""
     dest = tmp_path / "lab"
     assert pc.setPrintFolder(QUrlString(dest)) == "" and Path(pc.printFolder) == dest

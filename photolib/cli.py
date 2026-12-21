@@ -21,7 +21,7 @@ from pathlib import Path
 
 from photolib.core import backup
 from photolib.core.config import ImportConfig
-from photolib.core.db import Library
+from photolib.core.db import Library, OldLayout, ReadOnlyLibrary
 from photolib.core.lock import LibraryBusy, LibraryLock
 from photolib.core.importer import (
     execute_plan,
@@ -228,7 +228,7 @@ def _cmd_backup(args: argparse.Namespace) -> int:
                         continue
                     print()
                     print(f"  copied {r.copied} ({backup.human_size(r.bytes_copied)}), already there {r.adopted}, "
-                          f"moved to _Removed {r.removed}"
+                          f"moved to Removed {r.removed}"
                           + ("  [stopped; run again to continue]" if r.stopped else ""))
                     for line in r.failed:
                         print(f"  ERROR {line}")
@@ -295,6 +295,9 @@ def main(argv: list[str] | None = None) -> int:
     except LibraryBusy as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 3
+    except (ReadOnlyLibrary, OldLayout) as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

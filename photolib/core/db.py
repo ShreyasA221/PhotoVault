@@ -7,7 +7,23 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from photolib.core.config import APP_DIR, DB_NAME, DEFAULT_TAG_IGNORE, DUMP_DIR, LIBRARY_DIR
+from photolib.core.config import (
+    APP_DIR,
+    BACKUP_MARK,
+    DB_NAME,
+    DEFAULT_TAG_IGNORE,
+    DUMP_DIR,
+    LIBRARY_DIR,
+    OLD_LIBRARY_DIR,
+)
+
+
+class ReadOnlyLibrary(Exception):
+    """A change was asked of a library's copy on a backup drive."""
+
+
+class OldLayout(Exception):
+    """A library made by a test version, with Library\\ and _Dump\\ instead of Photos\\ and Inbox\\."""
 
 SCHEMA_VERSION = 4
 
@@ -114,7 +130,7 @@ CREATE TABLE IF NOT EXISTS print_items (
     added_at    TEXT NOT NULL,
     exported_at TEXT,
     printed_at  TEXT,
-    export_path TEXT,  -- file name in the To Be Printed folder (only these copies are ever removed)
+    export_path TEXT,  -- file name in the Prints folder (only these copies are ever removed)
     export_sha1 TEXT   -- (schema 3) its content when written: an edited or replaced file is never removed
 );
 CREATE INDEX IF NOT EXISTS print_items_item ON print_items(item_id);
@@ -126,7 +142,7 @@ def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _connect(db: Path, wait_s: float = 15.0) -> sqlite3.Connection:
+def _connect(db: Path, wait_s: float = 15.0, *, wal: bool = True) -> sqlite3.Connection:
     """Open the database in WAL mode. Right after a process using it died, Windows (or a virus
     scanner) can still hold its -wal/-shm files for a moment, which SQLite reports as "disk I/O
     error" or "database is locked": wait and try again rather than fail. Nothing is changed on
@@ -135,6 +151,8 @@ def _connect(db: Path, wait_s: float = 15.0) -> sqlite3.Connection:
     delay = 0.1
     while True:
         conn = sqlite3.connect(db, timeout=5)
+        if not wal:
+            return conn
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             return conn
@@ -147,8 +165,12 @@ def _connect(db: Path, wait_s: float = 15.0) -> sqlite3.Connection:
             delay = min(delay * 2, 1.0)
 
 
+def is_backup_copy(root: Path) -> bool:
+    return (Path(root) / BACKUP_MARK).is_dir()
+
+
 class Library:
-    """A library root: ``Library\\`` tree plus ``.photoapp\\library.db``."""
+    """A library folder: ``Photos\\`` tree plus ``.photoapp\\library.db``."""
 
     def __init__(self, root: Path, conn: sqlite3.Connection) -> None:
         self.root = root
@@ -161,9 +183,15 @@ class Library:
     @classmethod
     def open(cls, root: Path | str) -> Library:
         root = Path(root).resolve()
+        if (root / OLD_LIBRARY_DIR).is_dir() and not (root / LIBRARY_DIR).is_dir() \
+                and (root / APP_DIR / DB_NAME).is_file():
+            raise OldLayout(f"{root} was made by a test version of the app (it has {OLD_LIBRARY_DIR}\\, "
+                            f"not {LIBRARY_DIR}\\). Start a new library and import again.")
         (root / APP_DIR).mkdir(parents=True, exist_ok=True)
         (root / LIBRARY_DIR).mkdir(exist_ok=True)
-        conn = _connect(root / APP_DIR / DB_NAME)
+        backup_copy = is_backup_copy(root)
+        # A drive's copy stays one self-contained file (no -wal beside it) and is read only.
+        conn = _connect(root / APP_DIR / DB_NAME, wal=not backup_copy)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")  # an undo log must survive a power cut
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -182,6 +210,8 @@ class Library:
                 conn.execute("ALTER TABLE print_items ADD COLUMN export_sha1 TEXT")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
+        if backup_copy:
+            conn.execute("PRAGMA query_only=ON")  # every write through this connection fails
         return cls(root, conn)
 
     def setting(self, key: str, default: str | None = None) -> str | None:
@@ -196,6 +226,16 @@ class Library:
     def dump_dir(self) -> Path:
         """Where the user drops folders to import (Settings); ``<library>\\_Dump`` by default."""
         return Path(self.setting("dump_path") or self.root / DUMP_DIR)
+
+    def require_writable(self, what: str) -> None:
+        if self.is_backup_copy:
+            raise ReadOnlyLibrary(f"{self.root} is a copy on a backup drive: it is view only ({what} is "
+                                  "done on the laptop).")
+
+    @property
+    def is_backup_copy(self) -> bool:
+        """This is a library's copy on a backup drive: view only (the next sync replaces it)."""
+        return is_backup_copy(self.root)
 
     def tag_ignore(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT name FROM tag_ignore ORDER BY name")]

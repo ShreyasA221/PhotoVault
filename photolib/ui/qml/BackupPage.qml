@@ -149,6 +149,7 @@ Item {
                                     }
                                 }
                                 RowLayout {
+                                    visible: !library.readOnly  // syncing runs from the laptop's library
                                     Layout.topMargin: 6
                                     spacing: 8
                                     FlatButton {
@@ -172,7 +173,7 @@ Item {
                     // Add a drive
                     AbstractButton {
                         id: addCard
-                        visible: backup.canAdd
+                        visible: backup.canAdd && !library.readOnly
                         width: 360
                         height: Math.max(160, addCol.implicitHeight + 40)
                         hoverEnabled: true
@@ -264,7 +265,7 @@ Item {
                         FlatButton {
                             variant: "field"; text: "Switch library…"
                             tip: "Close this library and choose another (or make a new one)"
-                            onClicked: page.settingsError = appSettings.switchLibrary()
+                            onClicked: appSettings.switchLibrary()
                         }
                     }
                     Label { text: "Dump folder"; font.pixelSize: 13; color: Theme.textDim }

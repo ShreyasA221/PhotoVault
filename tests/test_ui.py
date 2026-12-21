@@ -10,7 +10,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QMetaObject, QObject, QSize, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, QObject, QSize, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 
@@ -426,3 +426,76 @@ def test_app_icon_files_exist() -> None:
 
     assert asset("app.png").is_file()  # window icon
     assert asset("app.ico").is_file()  # exe icon (photolib.spec)
+
+
+def test_viewer_tags_a_person_and_people_page_shows_it(controller: LibraryController) -> None:
+    """Regression: a tag added from the viewer as a Person must show under People,
+    also when a tag of that name already existed with another kind (e.g. from a folder)."""
+    engine, win, warnings = _load(controller)
+    photo = next(i for i in range(controller.count) if controller.details(i)["kind"] == "photo")
+    win.setProperty("viewerIndex", photo)
+    wait_until(lambda: False, timeout=0.3)
+    kind = win.findChild(QObject, "viewerKind")
+    assert kind is not None
+    people = next(i for i, k in enumerate(controller.tagKinds) if k["key"] == "people")
+    for name in ("Aai", "Diwali"):  # a new tag, and a folder tag that already exists as "other"/event
+        kind.setProperty("currentIndex", people)
+        assert kind.property("currentValue") == "people"
+        tag_input = next(o for o in win.findChildren(QObject) if o.property("placeholderText") == "New tag")
+        QMetaObject.invokeMethod(tag_input, "choose", Q_ARG("QVariant", name))
+        wait_until(lambda: False, timeout=0.1)
+    win.setProperty("viewerIndex", -1)
+    QMetaObject.invokeMethod(win, "selectSection", Q_ARG("QVariant", "people"))
+    wait_until(lambda: False, timeout=0.3)
+    assert controller.albumKind == "people"
+    names = [controller._albums.data(controller._albums.index(i), Qt.UserRole + 2)
+             for i in range(controller._albums.rowCount())]
+    assert "Aai" in names and "Diwali" in names, names
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_thumbnails_kept_in_memory_within_budget(qapp, tmp_path: Path) -> None:
+    from PySide6.QtGui import QImage
+
+    from photolib.ui.image_provider import ThumbMemory, _load_thumb
+
+    one = QImage(100, 100, QImage.Format.Format_RGB888)
+    one.fill(0x336699)
+    mem = ThumbMemory(max_bytes=one.sizeInBytes() * 3)
+    for k in "abcd":
+        mem.put(k, one)
+    assert len(mem) == 3 and mem.get("a") is None  # oldest dropped
+    mem.get("b")  # used: kept over "c"
+    mem.put("e", one)
+    assert mem.get("b") is not None and mem.get("c") is None
+    # preload reads thumbnail files in the order given until the budget is used
+    files = []
+    for n in range(5):
+        p = tmp_path / f"{n}.jpg"
+        one.save(str(p))
+        files.append((f"f{n}", p))
+    mem2 = ThumbMemory(max_bytes=_load_thumb(files[0][1]).sizeInBytes() * 2)
+    mem2.preload(files).join(10)
+    assert mem2.get("f0") is not None and mem2.get("f1") is not None and mem2.get("f4") is None
+
+
+def test_cancelled_thumbnail_job_never_runs(qapp) -> None:
+    from PySide6.QtCore import QThreadPool
+    from PySide6.QtGui import QImage
+
+    from photolib.ui.image_provider import _Response
+
+    pool = QThreadPool()
+    pool.setMaxThreadCount(1)
+    gate, ran = __import__("threading").Event(), []
+    blocker = _Response(lambda: gate.wait(5) and QImage(), pool)  # keeps the only thread busy
+    queued = _Response(lambda: ran.append(1) or QImage(), pool)
+    finished = []
+    queued.finished.connect(lambda: finished.append(1))
+    queued.cancel()  # the tile scrolled away before its turn
+    assert finished == [1]  # Qt still gets "finished"
+    gate.set()
+    pool.waitForDone(5000)
+    QCoreApplication.processEvents()
+    assert ran == [] and blocker is not None

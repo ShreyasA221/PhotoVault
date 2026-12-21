@@ -11,10 +11,12 @@ from pathlib import Path
 import pytest
 
 from photolib.core import backup
-from photolib.core.backup import ARCHIVE_DIR, ID_FILE, REMOVED_DIR, REMOVED_LOG
+from photolib.core.backup import ID_FILE, REMOVED_DIR, REMOVED_LOG
 from photolib.core.db import Library
 from photolib.core.hashing import sha1_file
 from photolib.core.importer import undo_import
+
+ARCHIVE = Path("PhotosLibrary") / "Home"  # where the library's copy goes on a drive
 
 
 @pytest.fixture
@@ -40,16 +42,16 @@ def test_add_target_writes_id_file_and_labels(imported: Library, drives: tuple[P
     ta = backup.add_target(imported, a)
     tb = backup.add_target(imported, b)
     assert (ta.label, tb.label) == ("Drive A", "Drive B")
-    assert (a / ARCHIVE_DIR / ID_FILE).read_text(encoding="utf-8").strip() == ta.uuid
+    assert (a / ARCHIVE / ID_FILE).read_text(encoding="utf-8").strip() == ta.uuid
     # adding the same drive again (even via its PhotoArchive folder) does not add a target
-    assert backup.add_target(imported, a / ARCHIVE_DIR).id == ta.id
+    assert backup.add_target(imported, a / ARCHIVE).id == ta.id
     assert len(backup.list_targets(imported.conn)) == 2
     # at most two drives
     c = a.parent / "driveC"
     c.mkdir()
     with pytest.raises(backup.BackupError):
         backup.add_target(imported, c)
-    assert not (c / ARCHIVE_DIR).exists()
+    assert not (c / ARCHIVE).exists()
     # never inside the library
     backup.rename_target(imported.conn, ta.id, "Blue WD")
     assert backup.list_targets(imported.conn)[0].label == "Blue WD"
@@ -67,10 +69,10 @@ def test_drives_found_by_id_not_letter(imported: Library, drives: tuple[Path, Pa
     moved = tmp_path / "otherletter"
     shutil.move(str(a), str(moved))
     found = _connected(imported, tmp_path / "missing", moved)
-    assert [(d.target.id, d.archive) for d in found] == [(t.id, moved / ARCHIVE_DIR)]
+    assert [(d.target.id, d.archive) for d in found] == [(t.id, moved / ARCHIVE)]
     # an unknown archive is ignored
-    stranger = tmp_path / "stranger" / ARCHIVE_DIR
-    stranger.mkdir(parents=True)
+    stranger = tmp_path / "stranger" / ARCHIVE
+    (stranger / ID_FILE).parent.mkdir(parents=True)
     (stranger / ID_FILE).write_text("not-ours", encoding="utf-8")
     assert len(_connected(imported, moved, tmp_path / "stranger")) == 1
 
@@ -86,9 +88,9 @@ def test_sync_copies_verifies_and_records(imported: Library, drives: tuple[Path,
     for _id, rel, sha1, _kind in items:
         assert sha1_file(drive.archive / rel) == sha1
     # sidecar XML that came with the a6100 clip is copied too
-    assert (drive.archive / "Library/2019/2019-10/20191027_190000.xml").is_file()
+    assert (drive.archive / "Photos/2019/2019-10/20191027_190000.xml").is_file()
     # the database travels with the photos
-    db_copy = drive.archive / "library.db"
+    db_copy = drive.archive / backup.DB_COPY
     with closing(sqlite3.connect(db_copy)) as c:
         assert c.execute("SELECT COUNT(*) FROM items").fetchone()[0] == len(items)
     rows = imported.conn.execute(
@@ -139,16 +141,16 @@ def test_laptop_deletion_moves_drive_copy_to_removed(imported: Library, drives: 
     assert not res.errors, res.errors
     result = backup.sync(imported, drive)
     assert result.removed > 0
-    lib_on_drive = [p for p in (drive.archive / "Library").rglob("*") if p.is_file()]
+    lib_on_drive = [p for p in (drive.archive / "Photos").rglob("*") if p.is_file()]
     assert lib_on_drive == []
     removed = [p for p in (drive.archive / REMOVED_DIR).rglob("*") if p.is_file() and p.name != REMOVED_LOG]
     assert len(removed) == result.removed
     # nothing was deleted, and a second removal of the same name does not overwrite
-    rel = "Library/2019/2019-10/20191028_091500.jpg"
+    rel = "Photos/2019/2019-10/20191028_091500.jpg"
     (drive.archive / rel).parent.mkdir(parents=True, exist_ok=True)
     (drive.archive / rel).write_bytes(b"other")
     backup.sync(imported, drive)
-    assert (drive.archive / REMOVED_DIR / "Library/2019/2019-10/20191028_091500_2.jpg").read_bytes() == b"other"
+    assert (drive.archive / REMOVED_DIR / "Photos/2019/2019-10/20191028_091500_2.jpg").read_bytes() == b"other"
 
 
 def test_sync_stops_when_drive_is_too_small(imported: Library, drives: tuple[Path, Path], monkeypatch) -> None:
@@ -160,7 +162,7 @@ def test_sync_stops_when_drive_is_too_small(imported: Library, drives: tuple[Pat
         backup.sync(imported, drive)
     assert exc.value.needed > 10 and exc.value.free == 10
     assert "more" in str(exc.value)
-    assert not (drive.archive / "Library").exists()
+    assert not (drive.archive / "Photos").exists()
 
 
 def test_sync_can_stop_and_resume(imported: Library, drives: tuple[Path, Path]) -> None:
@@ -214,7 +216,7 @@ def test_every_file_stays_on_the_laptop_and_is_on_both_drives(
     for item_id, rel, sha1, _kind in items:
         assert sha1_file(imported.root / rel) == sha1  # videos included: nothing leaves the laptop
         for drive in (a, b):
-            assert sha1_file(drive / ARCHIVE_DIR / rel) == sha1
+            assert sha1_file(drive / ARCHIVE / rel) == sha1
         n = imported.conn.execute("SELECT COUNT(DISTINCT target_id) FROM backup_files "
                                   "WHERE item_id = ? AND verified_at IS NOT NULL", (item_id,)).fetchone()[0]
         assert n == 2
@@ -232,8 +234,8 @@ def test_file_missing_on_laptop_leaves_the_drive_copy_alone(
     da, _db = _connected(imported, a, b)
     res = backup.sync(imported, da)
     assert any(rel in f for f in res.failed)
-    assert (a / ARCHIVE_DIR / rel).is_file()  # the drive copy is the only copy now: untouched
-    assert not (a / ARCHIVE_DIR / REMOVED_DIR / rel).exists()
+    assert (a / ARCHIVE / rel).is_file()  # the drive copy is the only copy now: untouched
+    assert not (a / ARCHIVE / REMOVED_DIR / rel).exists()
 
 
 def test_undo_after_backup(imported: Library, drives: tuple[Path, Path]) -> None:
@@ -245,7 +247,7 @@ def test_undo_after_backup(imported: Library, drives: tuple[Path, Path]) -> None
     # the drive copies go to _Removed at the next sync, never deleted
     da, _db = _connected(imported, a, b)
     backup.sync(imported, da)
-    assert any((a / ARCHIVE_DIR / REMOVED_DIR).rglob("*.mp4"))
+    assert any((a / ARCHIVE / REMOVED_DIR).rglob("*.mp4"))
 
 
 def test_drive_status_warns_after_60_days(imported: Library, drives: tuple[Path, Path]) -> None:

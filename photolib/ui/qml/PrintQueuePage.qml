@@ -47,11 +47,11 @@ Item {
                     }
                 }
                 Item { Layout.fillWidth: true }
-                FlatButton { variant: "field"; iconPath: Icons.printer; text: "Pick prints"; tip: "Go through photos full screen, P to add"; onClicked: page.pick() }
+                FlatButton { visible: !library.readOnly; variant: "field"; iconPath: Icons.printer; text: "Pick prints"; tip: "Go through photos full screen, P to add"; onClicked: page.pick() }
                 FlatButton { variant: "field"; iconPath: Icons.folder; text: "Open folder"; tip: prints.printFolder; onClicked: prints.openFolder() }
                 FlatButton {
                     objectName: "markPrinted"
-                    visible: prints.exportedCount > 0
+                    visible: prints.exportedCount > 0 && !library.readOnly
                     enabled: !prints.busy
                     variant: "field"
                     text: "Mark exported as printed"
@@ -66,6 +66,7 @@ Item {
                 }
                 FlatButton {
                     objectName: "exportButton"
+                    visible: !library.readOnly
                     variant: "accent"
                     enabled: prints.queuedCount > 0 && !prints.busy
                     text: prints.busy ? "Exporting…" : "Export " + prints.queuedCount + (prints.queuedCount === 1 ? " photo" : " photos")

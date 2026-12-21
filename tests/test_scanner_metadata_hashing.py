@@ -43,8 +43,8 @@ def test_scan_kinds_and_sizes(sample_dump: Path) -> None:
     assert f.size == f.path.stat().st_size
 
 
-def test_scan_skips_duplicates_folder_and_junk_dirs(dump: Path) -> None:
-    make_image(dump / "_duplicates/old/a.jpg")
+def test_scan_skipsDuplicates_folder_and_junk_dirs(dump: Path) -> None:
+    make_image(dump / "Duplicates/old/a.jpg")
     make_image(dump / ".thumbnails/t.jpg")
     make_image(dump / "Trip/.trashes/x.jpg")
     make_image(dump / "Trip/keep.JPEG")

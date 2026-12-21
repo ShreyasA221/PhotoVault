@@ -187,9 +187,9 @@ def find_exiftool(cfg: ImportConfig) -> Path | None:
         return None
     if cfg.exiftool_path:
         return cfg.exiftool_path if cfg.exiftool_path.exists() else None
-    if getattr(sys, "frozen", False):  # PyInstaller build: exiftool.exe sits next to the app
+    if getattr(sys, "frozen", False):  # PyInstaller build: exiftool.exe is in _app\ next to the app
         app_dir = Path(sys.executable).resolve().parent
-        candidates = [app_dir / "exiftool.exe", app_dir / "vendor" / "exiftool.exe"]
+        candidates = [app_dir / "_app" / "exiftool.exe", app_dir / "exiftool.exe"]
     else:
         candidates = [Path(__file__).resolve().parents[2] / "vendor" / "exiftool.exe"]
     for vendored in candidates:

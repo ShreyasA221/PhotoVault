@@ -23,7 +23,7 @@ def _id(lib: Library, filename: str) -> int:
 def _add_photo(lib: Library, name: str, image_bytes: bytes, *, kind: str = "photo",
                width: int | None = None, height: int | None = None) -> int:
     """Put a file straight into the library (for formats the import fixtures don't make)."""
-    rel = f"Library/2022/2022-05/{name}"
+    rel = f"Photos/2022/2022-05/{name}"
     path = lib.root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(image_bytes)
@@ -68,7 +68,7 @@ def test_queue_export_print_and_add_again(imported: Library) -> None:
 
     res = printing.export(imported)
     assert res.exported == 2 and not res.failed
-    dest = imported.root / "To Be Printed"
+    dest = imported.root / "Prints"
     assert sorted(p.name for p in dest.iterdir()) == ["20191027_183205.jpg", "20191028_091500.jpg"]
     assert printing.queued_count(conn) == 0 and printing.exported_count(conn) == 2
     assert printing.state(conn, a)[0] == "exported"
@@ -194,7 +194,7 @@ def test_clear_copies_removes_only_our_printed_files(imported: Library) -> None:
 
 
 def test_print_folder_setting(imported: Library, tmp_path: Path) -> None:
-    assert printing.print_dir(imported) == imported.root / "To Be Printed"
+    assert printing.print_dir(imported) == imported.root / "Prints"
     imported.set_setting("print_dir", str(tmp_path / "lab"))
     a = _id(imported, "20191027_183205.jpg")
     printing.queue(imported.conn, [a])

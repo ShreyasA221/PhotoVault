@@ -6,8 +6,11 @@ rendered thumbnails are cached on disk under ``.photoapp/thumbs``.
 
 from __future__ import annotations
 
+import itertools
 import logging
-from collections.abc import Callable
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QSize, QThreadPool, Signal
@@ -21,6 +24,70 @@ log = logging.getLogger(__name__)
 
 MediaLookup = Callable[[int], "tuple[Path, str, str, bool] | None"]
 FULL_MAX = 2560
+MEMORY_CACHE_BYTES = 400 * 1024 * 1024  # about 1,500-2,000 grid thumbnails, ready to draw
+_order = itertools.count()  # newer requests run first: the tiles on screen now
+
+
+class ThumbMemory:
+    """Thumbnails kept in RAM, ready to draw, most recently used kept; thread-safe."""
+
+    def __init__(self, max_bytes: int = MEMORY_CACHE_BYTES) -> None:
+        self.max_bytes = max_bytes
+        self._images: OrderedDict[str, QImage] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def get(self, key: str) -> QImage | None:
+        with self._lock:
+            img = self._images.get(key)
+            if img is not None:
+                self._images.move_to_end(key)
+            return img
+
+    def put(self, key: str, img: QImage) -> None:
+        if img.isNull():
+            return
+        with self._lock:
+            old = self._images.pop(key, None)
+            if old is not None:
+                self._bytes -= old.sizeInBytes()
+            self._images[key] = img
+            self._bytes += img.sizeInBytes()
+            while self._bytes > self.max_bytes and len(self._images) > 1:
+                _k, dropped = self._images.popitem(last=False)
+                self._bytes -= dropped.sizeInBytes()
+
+    @property
+    def full(self) -> bool:
+        return self._bytes >= self.max_bytes * 0.95
+
+    def __len__(self) -> int:
+        return len(self._images)
+
+    def preload(self, files: Iterable[tuple[str, Path]]) -> threading.Thread:
+        """Read cached thumbnails into memory on a background thread, in the order given
+        (the timeline's, newest first), until the memory budget is used."""
+
+        def run() -> None:
+            for key, path in files:
+                if self._stop.is_set() or self.full:
+                    return
+                if self.get(key) is None and path.exists():
+                    self.put(key, _load_thumb(path))
+
+        t = threading.Thread(target=run, name="thumb-preload", daemon=True)
+        t.start()
+        return t
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def _load_thumb(path: Path) -> QImage:
+    img = QImage(str(path))
+    # 3 bytes a pixel instead of 4: a quarter more thumbnails in the same memory
+    return img.convertToFormat(QImage.Format.Format_RGB888) if not img.isNull() else img
 
 
 def pil_to_qimage(img) -> QImage:
@@ -55,14 +122,27 @@ class _Response(QQuickImageResponse):
     def __init__(self, work: Callable[[], QImage], pool: QThreadPool) -> None:
         super().__init__()
         self._image = QImage()
+        self._done = False
+        self._pool = pool
         job = _Job(work)
         job.signals.done.connect(self._finish)
         self._job = job  # keep the signals object alive
-        pool.start(job)
+        # Newest first: after a fast scroll the tiles now on screen load before the ones
+        # scrolled past (whose requests Qt cancels, below).
+        pool.start(job, next(_order) % 2_000_000_000)
 
     def _finish(self, image: QImage) -> None:
+        if self._done:
+            return
+        self._done = True
         self._image = image
         self.finished.emit()
+
+    def cancel(self) -> None:
+        """The tile went away (scrolled past, view changed): drop the job if it has not
+        started, so it never delays the tiles on screen. Qt still needs ``finished``."""
+        if self._pool.tryTake(self._job):
+            self._finish(QImage())
 
     def textureFactory(self) -> QQuickTextureFactory:
         return QQuickTextureFactory.textureFactoryForImage(self._image)
@@ -97,22 +177,31 @@ class ThumbProvider(_Provider):
                  cached_pool: QThreadPool | None = None) -> None:
         super().__init__(lookup, library_root, pool)
         self.cached_pool = cached_pool or pool
+        self.memory = ThumbMemory()
 
     def requestImageResponse(self, ident: str, requested: QSize) -> QQuickImageResponse:
         media = self._media(ident)
         if not media:
             return _Response(QImage, self.cached_pool)
-        cached = thumbs.thumb_path(self.app_dir / "thumbs", media[1])
+        sha1 = media[1]
+        in_memory = self.memory.get(sha1)
+        if in_memory is not None:
+            return _Response(lambda: in_memory, self.cached_pool)
+        cached = thumbs.thumb_path(self.app_dir / "thumbs", sha1)
         if cached.exists():
-            return _Response(lambda: QImage(str(cached)), self.cached_pool)
+            return _Response(lambda: self._remember(sha1, _load_thumb(cached)), self.cached_pool)
         return _Response(lambda: self.render(media, requested), self.pool)
+
+    def _remember(self, sha1: str, img: QImage) -> QImage:
+        self.memory.put(sha1, img)
+        return img
 
     def render(self, media, requested: QSize) -> QImage:
         path, sha1, kind = media
         out = thumbs.ensure_thumbnail(
             path, sha1, kind, self.app_dir / "thumbs", previews_dir=self.app_dir / "previews"
         )
-        return QImage(str(out)) if out else QImage()
+        return self._remember(sha1, _load_thumb(out)) if out else QImage()
 
 
 class FullImageProvider(_Provider):
@@ -136,9 +225,12 @@ class ProviderPools:
         self.work = QThreadPool()
         self.work.setMaxThreadCount(max(2, QThreadPool.globalInstance().maxThreadCount() - 2))
         self.cached = QThreadPool()
-        self.cached.setMaxThreadCount(2)
+        self.cached.setMaxThreadCount(4)
+        self.memory: ThumbMemory | None = None
 
     def clear(self) -> None:
+        if self.memory is not None:
+            self.memory.stop()
         self.work.clear()
         self.cached.clear()
 
@@ -148,6 +240,8 @@ class ProviderPools:
 
 def install_providers(engine, lookup: MediaLookup, library_root: Path) -> ProviderPools:
     pools = ProviderPools()
-    engine.addImageProvider("thumb", ThumbProvider(lookup, library_root, pools.work, pools.cached))
+    thumb = ThumbProvider(lookup, library_root, pools.work, pools.cached)
+    pools.memory = thumb.memory
+    engine.addImageProvider("thumb", thumb)
     engine.addImageProvider("full", FullImageProvider(lookup, library_root, pools.work))
     return pools

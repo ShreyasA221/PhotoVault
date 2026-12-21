@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import "Icons.js" as Icons
 
 // Shown when the app starts without --library: which library to open.
@@ -12,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 520
     minimumHeight: 420
     visible: true
-    title: "Photo Library – choose a library"
+    title: "Photos Library"
     color: Theme.bg
     font.family: Theme.fontFamily
     font.pixelSize: 14
@@ -20,19 +19,6 @@ ApplicationWindow {
     palette.highlight: Theme.accent
     palette.window: Theme.bg
     palette.windowText: Theme.text
-
-    property string newFolder: ""
-
-    FolderDialog {
-        id: existingDialog
-        title: "Choose a library folder"
-        onAccepted: picker.addExisting(selectedFolder.toString())
-    }
-    FolderDialog {
-        id: newDialog
-        title: "Choose an empty folder for the new library"
-        onAccepted: { win.newFolder = selectedFolder.toString(); newName.text = ""; newPopup.open() }
-    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -46,7 +32,7 @@ ApplicationWindow {
         }
         Label {
             Layout.fillWidth: true
-            text: "Each library has its own photos, tags, albums, print queue and backup drives."
+            text: "Libraries in " + picker.collectionRoot + ". Each has its own photos, tags, albums, print queue and backup drives."
             color: Theme.textDim
             wrapMode: Text.WordWrap
         }
@@ -71,17 +57,16 @@ ApplicationWindow {
                 width: ListView.view ? ListView.view.width - 4 : 0
                 height: 68
                 hoverEnabled: true
-                enabled: modelData.available
                 Accessible.name: "Open " + modelData.name
                 onClicked: picker.open(modelData.path)
                 background: Rectangle {
                     radius: 8
-                    color: card.hovered || card.ListView.isCurrentItem ? Theme.hover : Theme.card
-                    border.color: card.visualFocus || card.ListView.isCurrentItem ? Theme.accent : Theme.border
+                    color: card.hovered ? Theme.hover : Theme.card
+                    border.color: card.visualFocus || card.modelData.last ? Theme.accent : Theme.border
                 }
                 contentItem: RowLayout {
                     spacing: 14
-                    Icon { Layout.leftMargin: 6; path: Icons.albums; size: 22; color: card.enabled ? Theme.accent : Theme.off }
+                    Icon { Layout.leftMargin: 6; path: card.modelData.backupCopy ? Icons.drive : Icons.albums; size: 22; color: card.modelData.backupCopy ? Theme.textDim : Theme.accent }
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 2
@@ -89,25 +74,6 @@ ApplicationWindow {
                         Label { text: card.modelData.path; font.pixelSize: 12; color: Theme.textDim; elide: Text.ElideMiddle; Layout.fillWidth: true }
                     }
                     Label { text: card.modelData.detail; font.pixelSize: 12; color: Theme.textDim }
-                    FlatButton {
-                        id: more
-                        text: "…"
-                        tip: "Rename or remove from this list"
-                        enabled: true
-                        onClicked: menu.popup(more, 0, more.height)
-                        Menu {
-                            id: menu
-                            MenuItem {
-                                text: "Rename…"
-                                enabled: card.modelData.available
-                                onTriggered: { renamePopup.path = card.modelData.path; renameField.text = card.modelData.name; renamePopup.open() }
-                            }
-                            MenuItem {
-                                text: "Remove from this list"
-                                onTriggered: picker.forget(card.modelData.path)
-                            }
-                        }
-                    }
                 }
             }
 
@@ -118,7 +84,7 @@ ApplicationWindow {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 color: Theme.textDim
-                text: "No libraries yet. Make a new one in an empty folder, or add a library folder you already have."
+                text: "No libraries here yet. Make one with New library, e.g. Home or Prajakta Mobile."
             }
         }
 
@@ -133,10 +99,9 @@ ApplicationWindow {
 
         RowLayout {
             spacing: 8
-            FlatButton { variant: "accent"; text: "New library…"; onClicked: newDialog.open() }
-            FlatButton { variant: "field"; text: "Add existing library…"; onClicked: existingDialog.open() }
+            FlatButton { objectName: "newLibraryButton"; variant: "accent"; text: "New library…"; onClicked: { newName.text = ""; newPopup.open() } }
+            FlatButton { variant: "field"; text: "Open folder"; onClicked: Qt.openUrlExternally("file:///" + picker.collectionRoot.replace(/\\/g, "/")) }
             Item { Layout.fillWidth: true }
-            Label { text: "Removing a library from the list never touches its files."; font.pixelSize: 12; color: Theme.off }
         }
     }
 
@@ -152,36 +117,14 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             spacing: 10
             Label { text: "Name the new library"; font.pixelSize: 16; font.weight: Font.DemiBold }
-            Label { text: win.newFolder.replace(/^file:\/\/\//, ""); font.pixelSize: 12; color: Theme.textDim; elide: Text.ElideMiddle; Layout.fillWidth: true }
-            TextField { id: newName; Layout.fillWidth: true; placeholderText: "e.g. Prajakta"; onAccepted: newPopup.createIt() }
+            Label { text: "A folder with this name is made in " + picker.collectionRoot; font.pixelSize: 12; color: Theme.textDim; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            TextField { id: newName; Layout.fillWidth: true; placeholderText: "e.g. Prajakta Mobile"; onAccepted: newPopup.createIt() }
             RowLayout {
                 Item { Layout.fillWidth: true }
                 FlatButton { variant: "field"; text: "Cancel"; onClicked: newPopup.close() }
                 FlatButton { variant: "accent"; text: "Create"; onClicked: newPopup.createIt() }
             }
         }
-        function createIt() { if (picker.create(win.newFolder, newName.text) === "") newPopup.close() }
-    }
-
-    Popup {
-        id: renamePopup
-        property string path: ""
-        modal: true
-        anchors.centerIn: Overlay.overlay
-        width: 380
-        padding: 20
-        onOpened: { renameField.selectAll(); renameField.forceActiveFocus() }
-        background: Rectangle { radius: 8; color: "#2c2c2c"; border.color: "#3d3d3d" }
-        contentItem: ColumnLayout {
-            spacing: 10
-            Label { text: "Library name"; font.pixelSize: 16; font.weight: Font.DemiBold }
-            TextField { id: renameField; Layout.fillWidth: true; onAccepted: renamePopup.save() }
-            RowLayout {
-                Item { Layout.fillWidth: true }
-                FlatButton { variant: "field"; text: "Cancel"; onClicked: renamePopup.close() }
-                FlatButton { variant: "accent"; text: "Save"; onClicked: renamePopup.save() }
-            }
-        }
-        function save() { if (picker.rename(path, renameField.text) === "") close() }
+        function createIt() { if (picker.create(newName.text) === "") newPopup.close() }
     }
 }

@@ -1,10 +1,13 @@
 """Backup drives (CLAUDE.md §7).
 
-Each drive holds ``PhotoArchive\\`` with a ``.photoapp-backup-id`` file (a UUID). Drives are
-recognised by that ID, never by drive letter. A sync copies what is missing, verifies every
-copy's SHA-1 and records it in ``backup_files``; nothing on a drive is ever deleted - anything
-the library no longer has moves to ``PhotoArchive\\_Removed\\``. Every photo and video stays on
-the laptop; each drive holds a full copy.
+A drive holds the same tree as the laptop: ``<drive>\\PhotosLibrary\\<library>\\`` with
+``Photos\\`` (a full copy), ``.photoapp\\`` (the database copy and thumbnails, so the drive can be
+browsed), ``Removed\\`` and ``.backup\\`` (the drive ID, earlier database copies). The program
+itself is copied next to the libraries, so the drive opens on any PC, view only.
+
+Drives are recognised by the ID in ``.backup\\drive-id`` (a UUID), never by drive letter. A sync
+copies what is missing, verifies every copy's SHA-1 and records it in ``backup_files``; nothing on
+a drive is ever deleted - anything the library no longer has moves to ``Removed\\``.
 """
 
 from __future__ import annotations
@@ -19,18 +22,22 @@ from datetime import datetime
 from pathlib import Path
 
 from photolib.core import fileops
-from photolib.core.config import APP_DIR, LIBRARY_DIR
+from photolib.core.config import APP_DIR, BACKUP_MARK, DB_NAME, LIBRARY_DIR
 from photolib.core.db import Library, now_iso
 from photolib.core.hashing import sha1_file
+from photolib.core.lock import LibraryBusy, LibraryLock
 
-ARCHIVE_DIR = "PhotoArchive"
-ID_FILE = ".photoapp-backup-id"
-REMOVED_DIR = "_Removed"
-DB_COPY = "library.db"
+COLLECTION_DIR = "PhotosLibrary"  # used when the library's own folder has no parent name
+ID_FILE = f"{BACKUP_MARK}/drive-id"
+REMOVED_DIR = "Removed"
+DB_COPY = f"{APP_DIR}/{DB_NAME}"
 PARTIAL_SUFFIX = ".photoapp-partial"
-DB_HISTORY_DIR = "_DatabaseHistory"  # earlier copies of library.db on the drive
+DB_HISTORY_DIR = f"{BACKUP_MARK}/DatabaseHistory"  # earlier copies of library.db on the drive
 DB_HISTORY_KEEP = 10
-REMOVED_LOG = "removed-log.txt"  # one line per file moved into _Removed
+REMOVED_LOG = "removed-log.txt"  # in Removed\: one line per file moved there
+CACHE_DIRS = ("thumbs", "previews")  # under .photoapp: copied so the drive browses quickly
+PROGRAM_FILES = ("PhotosLibrary.exe", "photolib.exe")
+PROGRAM_DIR = "_app"
 MAX_TARGETS = 2
 STALE_DAYS = 60
 DEFAULT_LABELS = ("Drive A", "Drive B")
@@ -71,14 +78,14 @@ class Target:
 @dataclass(frozen=True)
 class ConnectedDrive:
     target: Target
-    archive: Path  # <drive>\PhotoArchive
+    archive: Path  # <drive>\PhotosLibrary\<library>
 
 
 @dataclass
 class SyncResult:
     copied: int = 0
     adopted: int = 0       # already on the drive; hashed and recorded
-    removed: int = 0       # moved to _Removed
+    removed: int = 0       # moved to Removed
     extras: int = 0        # non-item files (camera sidecars) copied
     bytes_copied: int = 0
     stopped: bool = False
@@ -114,9 +121,17 @@ def list_targets(conn: sqlite3.Connection) -> list[Target]:
         "SELECT id, drive_uuid, label, last_sync_at FROM backup_targets ORDER BY id")]
 
 
-def _archive_for(location: Path) -> Path:
+def archive_for(location: Path, library_root: Path) -> Path:
+    """Where this library's copy goes on a drive: the same ``<collection>\\<library>`` folders
+    as on the laptop. ``location`` may be the drive, its collection folder or the library's folder."""
     location = Path(location).resolve()
-    return location if location.name.casefold() == ARCHIVE_DIR.casefold() else location / ARCHIVE_DIR
+    root = Path(library_root).resolve()
+    name, collection = root.name, root.parent.name or COLLECTION_DIR
+    if location.name.casefold() == name.casefold() and location.parent.name.casefold() == collection.casefold():
+        return location
+    if location.name.casefold() == collection.casefold():
+        return location / name
+    return location / collection / name
 
 
 def _tail(archive: Path) -> str:
@@ -126,8 +141,9 @@ def _tail(archive: Path) -> str:
 
 def add_target(lib: Library, location: Path, label: str | None = None) -> Target:
     """Make ``location`` (a drive root or folder) a backup target; returns the known target if it is one."""
-    archive = _archive_for(location)
+    lib.require_writable("adding a backup drive")
     root = lib.root.resolve()
+    archive = archive_for(location, root)
     if archive == root or root in archive.parents or archive in root.parents:
         raise BackupError("A backup must be on a separate drive, not inside the library.")
     targets = list_targets(lib.conn)
@@ -141,7 +157,7 @@ def add_target(lib: Library, location: Path, label: str | None = None) -> Target
     drive_id = existing
     if not drive_id:
         drive_id = str(uuid.uuid4())
-        archive.mkdir(parents=True, exist_ok=True)
+        (archive / BACKUP_MARK).mkdir(parents=True, exist_ok=True)
         with open(archive / ID_FILE, "x", encoding="utf-8") as fh:
             fh.write(drive_id + "\n")
     used = {t.label for t in targets}
@@ -177,8 +193,16 @@ def candidate_roots() -> list[Path]:
         return []
 
 
-def known_tails(conn: sqlite3.Connection) -> list[str]:
-    return sorted(r[0] for r in conn.execute("SELECT value FROM settings WHERE key LIKE 'backup_tail:%'"))
+def known_tails(conn: sqlite3.Connection, library_root: Path | None = None) -> list[str]:
+    """Folders (without a drive) to look in: the remembered ones, then the standard
+    ``<collection>/<library>`` place, so a copy moved to the drive's top level is found too."""
+    tails = sorted(r[0] for r in conn.execute("SELECT value FROM settings WHERE key LIKE 'backup_tail:%'"))
+    if library_root is not None:
+        root = Path(library_root).resolve()
+        standard = f"{root.parent.name or COLLECTION_DIR}/{root.name}"
+        if standard not in tails:
+            tails.append(standard)
+    return tails
 
 
 def probe(targets: list[Target], tails: list[str], roots: list[Path] | None = None) -> list[ConnectedDrive]:
@@ -188,7 +212,7 @@ def probe(targets: list[Target], tails: list[str], roots: list[Path] | None = No
     by_id = {t.uuid: t for t in targets}
     found: dict[int, ConnectedDrive] = {}
     for root in roots if roots is not None else candidate_roots():
-        for archive in [root / ARCHIVE_DIR, *(root / t for t in tails)]:
+        for archive in (root / t for t in tails):
             try:
                 drive_id = read_drive_id(archive)
             except OSError:  # e.g. an empty card reader
@@ -201,7 +225,7 @@ def probe(targets: list[Target], tails: list[str], roots: list[Path] | None = No
 
 def find_connected(lib: Library, roots: list[Path] | None = None) -> list[ConnectedDrive]:
     """Known backup drives that are plugged in, in target order."""
-    return probe(list_targets(lib.conn), known_tails(lib.conn), roots)
+    return probe(list_targets(lib.conn), known_tails(lib.conn, lib.root), roots)
 
 
 def _days_text(days: int) -> str:
@@ -275,7 +299,7 @@ def _free_name(path: Path) -> Path:
 
 
 def _to_removed(archive: Path, rel: str) -> None:
-    """Move a drive file into _Removed\\ (same drive, never overwrites)."""
+    """Move a drive file into Removed\\ (same drive, never overwrites)."""
     src = fileops.long_path(archive / rel)
     dst = _free_name(archive / REMOVED_DIR / rel)
     ldst = fileops.long_path(dst)
@@ -328,14 +352,32 @@ def _integrity_problems(db: Path) -> list[str]:
     return [] if rows == ["ok"] else rows
 
 
+def _fold_in_wal(db: Path) -> None:
+    """The drive's database may have been opened (browsing the drive): fold any leftover
+    -wal file into it, so it can never be replayed onto the copy that replaces it."""
+    if Path(str(db) + "-wal").exists() or Path(str(db) + "-shm").exists():
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            conn.close()
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(db) + suffix)
+        if side.exists():
+            side.unlink()  # empty after the checkpoint; SQLite's own working file
+
+
 def copy_database(lib: Library, archive: Path) -> None:
     """Put a consistent, checked copy of library.db on the drive.
 
     The copy is checked with ``PRAGMA integrity_check`` before it replaces anything, so a
     damaged laptop database never overwrites a good one on the drive. The previous copy is
-    kept in ``_DatabaseHistory\\`` (the newest DB_HISTORY_KEEP of them).
+    kept in ``.backup\\DatabaseHistory\\`` (the newest DB_HISTORY_KEEP of them).
     """
-    tmp = archive / (DB_COPY + PARTIAL_SUFFIX)
+    current = archive / DB_COPY
+    current.parent.mkdir(parents=True, exist_ok=True)
+    tmp = current.with_name(current.name + PARTIAL_SUFFIX)
     if tmp.exists():
         tmp.unlink()  # our own unfinished copy
     dest = sqlite3.connect(tmp)
@@ -350,16 +392,77 @@ def copy_database(lib: Library, archive: Path) -> None:
         tmp.unlink()
         raise BackupError("The library database failed its integrity check, so it was not copied to the "
                           "drive; the drive keeps its previous copy. " + "; ".join(problems[:3]))
-    current = archive / DB_COPY
     if current.exists():
+        _fold_in_wal(current)
         history = archive / DB_HISTORY_DIR
-        history.mkdir(exist_ok=True)
+        history.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         os.replace(current, _free_name(history / f"library-{stamp}.db"))
         old = sorted(history.glob("library-*.db"))
         for p in old[:-DB_HISTORY_KEEP]:
             p.unlink()  # our own database copies, oldest first
     os.replace(tmp, current)
+
+
+def _copy_cache(lib: Library, archive: Path) -> None:
+    """Thumbnails and video posters, so browsing the drive is quick. A cache: copied when
+    missing, never verified; a failure here never fails the sync."""
+    for name in CACHE_DIRS:
+        top = lib.root / APP_DIR / name
+        if not top.is_dir():
+            continue
+        for dirpath, _dirs, files in os.walk(top):
+            for f in files:
+                src = Path(dirpath) / f
+                dst = archive / APP_DIR / name / src.relative_to(top)
+                if dst.exists() or f.endswith(PARTIAL_SUFFIX):
+                    continue
+                try:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = dst.with_name(dst.name + PARTIAL_SUFFIX)
+                    shutil.copy2(src, tmp)
+                    os.replace(tmp, dst)
+                except OSError:
+                    continue
+
+
+def program_dir() -> Path | None:
+    """The folder of the installed program (PhotosLibrary.exe), when running the built app."""
+    import sys
+
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return None
+
+
+def copy_program(source: Path, collection: Path) -> list[str]:
+    """Copy the program (PhotosLibrary.exe, photolib.exe, _app\\) next to the libraries on the
+    drive, so the drive can be opened on any PC. Files already there with the same size and
+    time are skipped. Returns problems (a failure here never fails the sync)."""
+    problems: list[str] = []
+    pairs: list[tuple[Path, Path]] = []
+    for name in PROGRAM_FILES:
+        if (source / name).is_file():
+            pairs.append((source / name, collection / name))
+    if (source / PROGRAM_DIR).is_dir():
+        for dirpath, _dirs, files in os.walk(source / PROGRAM_DIR):
+            for f in files:
+                src = Path(dirpath) / f
+                pairs.append((src, collection / src.relative_to(source)))
+    for src, dst in pairs:
+        try:
+            st = src.stat()
+            if dst.exists():
+                dt = dst.stat()
+                if dt.st_size == st.st_size and int(dt.st_mtime) == int(st.st_mtime):
+                    continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(dst.name + PARTIAL_SUFFIX)
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dst)
+        except OSError as exc:  # e.g. the drive's copy of the app is running
+            problems.append(f"program file {dst.name}: {exc}")
+    return problems
 
 
 # ====================================================================== sync
@@ -372,7 +475,27 @@ def sync(
     should_stop: Callable[[], bool] | None = None,
     progress: Progress | None = None,
 ) -> SyncResult:
-    """Bring ``drive`` up to date with the library. Raises NotEnoughSpace before writing anything."""
+    """Bring ``drive`` up to date with the library. Raises NotEnoughSpace before writing anything,
+    and BackupError if the drive's copy of the library is open (browsed from the drive)."""
+    lib.require_writable("syncing")
+    try:
+        drive_lock = LibraryLock(drive.archive).acquire()
+    except LibraryBusy:
+        raise BackupError("The copy of this library on the drive is open in a window (browsing the drive). "
+                          "Close it, then sync.") from None
+    try:
+        return _sync(lib, drive, should_stop=should_stop, progress=progress)
+    finally:
+        drive_lock.release()
+
+
+def _sync(
+    lib: Library,
+    drive: ConnectedDrive,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+    progress: Progress | None = None,
+) -> SyncResult:
     conn, archive, tid = lib.conn, drive.archive, drive.target.id
     result = SyncResult()
     stop = should_stop or (lambda: False)
@@ -421,8 +544,8 @@ def sync(
 
     needed = sum(c[2] for c in to_copy) + sum(e[1] for e in extras)
     needed += sum(a[2] for a in to_adopt)  # in case an existing copy turns out to be wrong
-    # the previous library.db stays in _DatabaseHistory, so the new copy needs its full size
-    needed += (lib.root / APP_DIR / DB_COPY).stat().st_size
+    # the previous library.db stays in DatabaseHistory, so the new copy needs its full size
+    needed += (lib.root / DB_COPY).stat().st_size
     free = free_space(archive)
     if needed > free:
         raise NotEnoughSpace(needed, free)
@@ -495,7 +618,7 @@ def sync(
                 result.failed.append(f"{rel}: {exc}")
             tick(rel)
 
-    # Forget records of items the library no longer has (their copies are in _Removed now).
+    # Forget records of items the library no longer has (their copies are in Removed now).
     conn.execute(
         "DELETE FROM backup_files WHERE target_id = ? AND item_id NOT IN (SELECT id FROM items WHERE deleted_at IS NULL)",
         (tid,),
@@ -510,6 +633,10 @@ def sync(
         return result  # not marked as synced
     conn.execute("UPDATE backup_targets SET last_sync_at = ? WHERE id = ?", (now_iso(), tid))
     conn.commit()
+    _copy_cache(lib, archive)
+    program = program_dir()
+    if program:
+        result.failed += copy_program(program, archive.parent)
     if progress and total == 0:
         progress(0, 0, "")
     return result

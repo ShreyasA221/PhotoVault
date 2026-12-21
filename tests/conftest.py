@@ -51,37 +51,37 @@ def cfg() -> ImportConfig:
 
 @pytest.fixture
 def library_root(tmp_path: Path) -> Path:
-    root = tmp_path / "PhotoRoot"
-    root.mkdir()
+    root = tmp_path / "PhotosLibrary" / "Home"  # a library in its collection folder
+    root.mkdir(parents=True)
     return root
 
 
 @pytest.fixture
 def dump(library_root: Path) -> Path:
-    d = library_root / "_Dump"
+    d = library_root / "Inbox"
     d.mkdir()
     return d
 
 
 # What each file in the sample dump should become (relative to the library root).
 SAMPLE_EXPECTED: dict[str, str] = {
-    "Family/2019 Diwali/Pune/DSC01234.JPG": "Library/2019/2019-10/20191027_183205.jpg",
-    "Family/2019 Diwali/Pune/DSC01234.ARW": "Library/2019/2019-10/20191027_183205.arw",
-    "Family/2019 Diwali/Pune/DSC01235.JPG": "Library/2019/2019-10/20191027_183205_2.jpg",
-    "Card2/DCIM/100MSDCF/DSC01234.JPG": "Library/2020/2020-01/20200105_100000.jpg",
-    "Oct 2019 Goa/IMG_20191028_091500.jpg": "Library/2019/2019-10/20191028_091500.jpg",
-    "Oct 2019 Goa/beach.jpg": "Library/2019/2019-10/20191001_000000.jpg",
-    "WhatsApp Images/IMG-20210304-WA0012.jpg": "Library/2021/2021-03/20210304_WA0012.jpg",
-    "WhatsApp Video/VID-20210304-WA0003.mp4": "Library/2021/2021-03/20210304_WA0003.mp4",
-    "DCIM/Camera/VID_20200202_101010.mp4": "Library/2020/2020-02/20200202_101010.mp4",
-    "Pictures/Screenshot_20200101-101010.png": "Library/2020/2020-01/20200101_101010.png",
-    "PRIVATE/M4ROOT/CLIP/C0001.MP4": "Library/2019/2019-10/20191027_190000.mp4",
-    "Old stuff/scan001.jpg": "Library/2015/2015-06/20150601_120000.jpg",
-    "Old stuff/scan002.jpg": "Library/Undated/scan002.jpg",
-    "कुटुंब/दिवाळी 2020/photo.jpg": "Library/2020/2020-11/20201114_190000.jpg",
+    "Family/2019 Diwali/Pune/DSC01234.JPG": "Photos/2019/2019-10/20191027_183205.jpg",
+    "Family/2019 Diwali/Pune/DSC01234.ARW": "Photos/2019/2019-10/20191027_183205.arw",
+    "Family/2019 Diwali/Pune/DSC01235.JPG": "Photos/2019/2019-10/20191027_183205_2.jpg",
+    "Card2/DCIM/100MSDCF/DSC01234.JPG": "Photos/2020/2020-01/20200105_100000.jpg",
+    "Oct 2019 Goa/IMG_20191028_091500.jpg": "Photos/2019/2019-10/20191028_091500.jpg",
+    "Oct 2019 Goa/beach.jpg": "Photos/2019/2019-10/20191001_000000.jpg",
+    "WhatsApp Images/IMG-20210304-WA0012.jpg": "Photos/2021/2021-03/20210304_WA0012.jpg",
+    "WhatsApp Video/VID-20210304-WA0003.mp4": "Photos/2021/2021-03/20210304_WA0003.mp4",
+    "DCIM/Camera/VID_20200202_101010.mp4": "Photos/2020/2020-02/20200202_101010.mp4",
+    "Pictures/Screenshot_20200101-101010.png": "Photos/2020/2020-01/20200101_101010.png",
+    "PRIVATE/M4ROOT/CLIP/C0001.MP4": "Photos/2019/2019-10/20191027_190000.mp4",
+    "Old stuff/scan001.jpg": "Photos/2015/2015-06/20150601_120000.jpg",
+    "Old stuff/scan002.jpg": "Photos/Undated/scan002.jpg",
+    "कुटुंब/दिवाळी 2020/photo.jpg": "Photos/2020/2020-11/20201114_190000.jpg",
 }
 SAMPLE_SIDECARS = {
-    "PRIVATE/M4ROOT/CLIP/C0001M01.XML": "Library/2019/2019-10/20191027_190000.xml",
+    "PRIVATE/M4ROOT/CLIP/C0001M01.XML": "Photos/2019/2019-10/20191027_190000.xml",
 }
 SAMPLE_DUPLICATES = {
     # duplicate -> the dump file it duplicates

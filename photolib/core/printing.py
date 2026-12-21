@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover
 
 log = logging.getLogger(__name__)
 
-DEFAULT_DIR = "To Be Printed"
+DEFAULT_DIR = "Prints"
 PARTIAL_SUFFIX = ".photoapp-partial"
 LOW_RES = 1200  # long side in pixels; smaller prints look soft
 JPEG_QUALITY = 95
@@ -44,7 +44,7 @@ SRGB_ICC = _SRGB.tobytes()
 
 
 def print_dir(lib: Library) -> Path:
-    """Where exports go: the ``print_dir`` setting, default ``<library>\\To Be Printed``."""
+    """Where exports go: the ``print_dir`` setting, default ``<library>\\Prints``."""
     custom = lib.setting("print_dir")
     return Path(custom) if custom else lib.root / DEFAULT_DIR
 
@@ -331,6 +331,7 @@ def export(
     should_stop: Callable[[], bool] | None = None,
 ) -> ExportResult:
     """Copy every queued photo to the print folder as a print-ready JPEG; mark them exported."""
+    lib.require_writable("exporting prints")
     dest = Path(dest) if dest else print_dir(lib)
     result = ExportResult(dest)
     conn = lib.conn
@@ -401,6 +402,7 @@ def clear_copies(lib: Library, dest: Path | None = None) -> tuple[int, int]:
 
     Returns (removed, files left in the folder). Other files in the folder are not touched.
     """
+    lib.require_writable("clearing prints")
     dest = Path(dest) if dest else print_dir(lib)
     removed = 0
     for p in copies_to_clear(lib, dest):

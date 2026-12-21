@@ -550,6 +550,7 @@ def execute_plan(
 
     Ends with a count check (``result.check``): every planned file must be in the library,
     in ``_duplicates`` or still in the dump. Anything else is reported as a problem."""
+    lib.require_writable("importing")
     if plan.library_root != lib.root:
         raise ValueError("plan was made for a different library")
     import_id = _resumable_import(lib, plan.dump)
@@ -705,6 +706,8 @@ def check_import(lib: Library, plan: ImportPlan, import_id: int) -> ImportCheck:
 
 def recover_pending(lib: Library) -> list[str]:
     """Settle moves that were in flight when the app stopped. Returns what was done."""
+    if lib.is_backup_copy:
+        return []  # a drive's copy never has its own imports; the laptop settles them
     actions: list[str] = []
     rows = lib.conn.execute(
         "SELECT id, from_path, to_path, sha1 FROM moves WHERE moved_at IS NULL AND undone_at IS NULL"
@@ -741,6 +744,7 @@ def recover_pending(lib: Library) -> list[str]:
 
 def undo_import(lib: Library, import_id: int) -> UndoResult:
     """Move every file of an import back to where it came from and forget its items."""
+    lib.require_writable("undoing an import")
     result = UndoResult()
     conn = lib.conn
     row = conn.execute("SELECT dump_path FROM imports WHERE id = ?", (import_id,)).fetchone()

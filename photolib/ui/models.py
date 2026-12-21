@@ -196,6 +196,21 @@ def _thousands(n: int) -> str:
     return f"{n:,}"
 
 
+def _writable(method):
+    """A change asked of a backup copy (opened from a drive) is refused with a short notice."""
+    import functools
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if self._lib.is_backup_copy:
+            self.printNotice.emit("This is a backup copy: view only. Make changes on the laptop.")
+            return [] if method.__name__ == "tagSelection" else False if method.__name__ in (
+                "addTag", "saveSearch", "renameSavedSearch", "renameTag") else None
+        return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class LibraryController(QObject):
     """Everything QML talks to: search, the timeline rows, selection, tags, albums."""
 
@@ -287,6 +302,8 @@ class LibraryController(QObject):
         return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
     def _save_collapsed(self) -> None:
+        if self._lib.is_backup_copy:
+            return  # folding still works on a backup copy, it just isn't remembered
         self._lib.set_setting("collapsed_months", json.dumps(sorted(self._collapsed)))
         self._lib.set_setting("collapsed_album_kinds", json.dumps(sorted(self._collapsed_kinds)))
 
@@ -501,11 +518,14 @@ class LibraryController(QObject):
     allYears = Property("QVariantList", _get_all_years, notify=changed)
 
     def _get_library_name(self) -> str:
-        from photolib.ui.library_list import NAME_KEY
-
-        return self._lib.setting(NAME_KEY) or self._lib.root.name
+        return self._lib.root.name  # the library's folder name, e.g. Home or Prajakta Mobile
 
     libraryName = Property(str, _get_library_name, constant=True)
+
+    def _get_read_only(self) -> bool:
+        return self._lib.is_backup_copy
+
+    readOnly = Property(bool, _get_read_only, constant=True)
 
     def _get_root(self) -> str:
         return str(self._lib.root)
@@ -520,6 +540,7 @@ class LibraryController(QObject):
     tagIgnore = Property("QVariantList", _get_tag_ignore, notify=ignoreChanged)
 
     @Slot(str)
+    @_writable
     def addIgnore(self, name: str) -> None:
         name = name.strip()
         if name:
@@ -528,6 +549,7 @@ class LibraryController(QObject):
             self.ignoreChanged.emit()
 
     @Slot(str)
+    @_writable
     def removeIgnore(self, name: str) -> None:
         self._lib.conn.execute("DELETE FROM tag_ignore WHERE name = ?", (name,))
         self._lib.conn.commit()
@@ -688,6 +710,7 @@ class LibraryController(QObject):
     activeSavedSearch = Property(int, _get_active_saved, notify=changed)
 
     @Slot(str, result=bool)
+    @_writable
     def saveSearch(self, name: str) -> bool:
         try:
             self._active_saved = saved.save(self._lib.conn, name, self._filter)
@@ -707,6 +730,7 @@ class LibraryController(QObject):
             self.changed.emit()
 
     @Slot(int, str, result=bool)
+    @_writable
     def renameSavedSearch(self, search_id: int, name: str) -> bool:
         try:
             saved.rename(self._lib.conn, search_id, name)
@@ -716,6 +740,7 @@ class LibraryController(QObject):
         return True
 
     @Slot(int)
+    @_writable
     def deleteSavedSearch(self, search_id: int) -> None:
         saved.delete(self._lib.conn, search_id)
         if self._active_saved == search_id:
@@ -767,6 +792,7 @@ class LibraryController(QObject):
     tagKinds = Property("QVariantList", _get_tag_kinds, constant=True)
 
     @Slot("QVariantList", str, result="QVariantList")
+    @_writable
     def tagSelection(self, names: list, kind: str = "other") -> list:
         """Bulk tagging: add tags to every selected item. Returns the names as stored."""
         if not self._selected:
@@ -777,14 +803,18 @@ class LibraryController(QObject):
         return added
 
     @Slot(int, str, result=bool)
-    def addTag(self, index: int, name: str) -> bool:
+    @Slot(int, str, str, result=bool)
+    @_writable
+    def addTag(self, index: int, name: str, kind: str = "other") -> bool:
         if not 0 <= index < len(self._items) or not tagging.clean_name(name):
             return False
-        tagging.add_tags(self._lib.conn, [self._items[index].id], [name])
+        tagging.add_tags(self._lib.conn, [self._items[index].id], [name],
+                         kind=kind if kind in tagging.TAG_KINDS else "other")
         self._after_tag_edit()
         return True
 
     @Slot(int, str)
+    @_writable
     def removeTagFromItem(self, index: int, name: str) -> None:
         if not 0 <= index < len(self._items):
             return
@@ -843,6 +873,7 @@ class LibraryController(QObject):
     mergeSuggestions = Property("QVariantList", _get_merge_suggestions, notify=tagsChanged)
 
     @Slot(int, str, result=bool)
+    @_writable
     def renameTag(self, tag_id: int, name: str) -> bool:
         try:
             tagging.rename_tag(self._lib.conn, tag_id, name)
@@ -852,16 +883,19 @@ class LibraryController(QObject):
         return True
 
     @Slot(int, str)
+    @_writable
     def setTagKind(self, tag_id: int, kind: str) -> None:
         tagging.set_kind(self._lib.conn, tag_id, kind)
         self._reload_tags()
 
     @Slot(int)
+    @_writable
     def deleteTag(self, tag_id: int) -> None:
         tagging.delete_tag(self._lib.conn, tag_id)
         self._after_tag_edit()
 
     @Slot("QVariantList", str)
+    @_writable
     def mergeTagNames(self, names: list, target: str) -> None:
         """Merge tags (by name) into ``target``, which must be one of them or an existing tag."""
         conn = self._lib.conn
@@ -942,6 +976,7 @@ class LibraryController(QObject):
     printQueueCount = Property(int, _get_print_queue_count, notify=printsChanged)
 
     @Slot(int)
+    @_writable
     def togglePrint(self, index: int) -> None:
         """The P key: the item at ``index``, or the selection when ``index`` < 0."""
         if index < 0:
@@ -959,6 +994,7 @@ class LibraryController(QObject):
             self.printAgainAsked.emit(list(result.printed_before), result.question)
 
     @Slot("QVariantList")
+    @_writable
     def printAgain(self, item_ids: list) -> None:
         """Yes to "Printed on <date>. Add again?": queue extra copies."""
         result = printing.queue(self._lib.conn, [int(i) for i in item_ids], again=True)

@@ -29,6 +29,8 @@ def create_engine(controller, backup_controller=None, import_controller=None, ap
 
     from photolib.ui.app_settings import AppSettings
     from photolib.ui.backup_controller import BackupController
+    from photolib.core.config import APP_DIR
+    from photolib.core.thumbs import thumb_path
     from photolib.ui.image_provider import install_providers
     from photolib.ui.import_controller import ImportController
     from photolib.ui.print_controller import PrintController
@@ -37,6 +39,10 @@ def create_engine(controller, backup_controller=None, import_controller=None, ap
     engine._pool = install_providers(  # keep the pool alive with the engine
         engine, lambda item_id: controller.media_index.get(item_id), controller.library.root
     )
+    # Thumbnails of the timeline's first photos (newest) go into memory now, in the background
+    thumbs_dir = controller.library.root / APP_DIR / "thumbs"
+    engine._pool.memory.preload(
+        (sha1, thumb_path(thumbs_dir, sha1)) for _path, sha1, _kind in list(controller.media_index.values()))
     engine._library = controller  # bindings read it: it must outlive the QML (see dispose_engine)
     engine._backup = backup_controller or BackupController(controller)
     engine._importer = import_controller or ImportController(controller)
@@ -82,7 +88,7 @@ def dispose_all_engines() -> None:
         dispose_engine(engine)
 
 
-def pick_library(libraries) -> Path | None:
+def pick_library(collection) -> Path | None:
     """Show the library picker; the chosen folder, or None if it was closed."""
     from PySide6.QtCore import QCoreApplication, QEventLoop
     from PySide6.QtQml import QQmlApplicationEngine
@@ -92,7 +98,7 @@ def pick_library(libraries) -> Path | None:
     app = QCoreApplication.instance()
     # Closing the picker must not quit the app before the library window opens.
     app.setQuitOnLastWindowClosed(False)
-    picker = PickerController(libraries)
+    picker = PickerController(collection)
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("picker", picker)
     engine.load(str(qml_dir() / "LibraryPicker.qml"))
@@ -111,9 +117,34 @@ def pick_library(libraries) -> Path | None:
     return picker.choice
 
 
+def find_collection(given: Path | None) -> Path | None:
+    """The PhotosLibrary folder: --collection, else the built app's own folder, else (running
+    from source) the one chosen before, else ask once."""
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QFileDialog
+
+    from photolib.ui.collection import SETTINGS_KEY, program_collection
+
+    if given:
+        return given.resolve()
+    built = program_collection()
+    if built:
+        return built
+    settings = QSettings()
+    known = settings.value(SETTINGS_KEY)
+    if known and Path(str(known)).is_dir():
+        return Path(str(known))
+    chosen = QFileDialog.getExistingDirectory(None, "Choose your PhotosLibrary folder (it holds the libraries)")
+    if not chosen:
+        return None
+    settings.setValue(SETTINGS_KEY, chosen)
+    return Path(chosen)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="photolib-ui")
     parser.add_argument("--library", type=Path, help="open this library (no picker)")
+    parser.add_argument("--collection", type=Path, help="the PhotosLibrary folder holding the libraries")
     parser.add_argument("--check", type=Path, metavar="REPORT",
                         help=argparse.SUPPRESS)  # packaging smoke test: load the UI offscreen, write warnings, exit
     args = parser.parse_args(argv)
@@ -122,56 +153,75 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--check needs --library")
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-    from PySide6.QtCore import QSettings, Qt
-    from PySide6.QtGui import QFont
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QIcon
     from PySide6.QtQuickControls2 import QQuickStyle
     from PySide6.QtWidgets import QApplication
 
-    from photolib.core.db import Library
-    from photolib.ui.models import LibraryController
+    from photolib.ui.collection import Collection
 
     QQuickStyle.setStyle("FluentWinUI3")
     app = QApplication(sys.argv[:1])
     app.setOrganizationName("PhotoLibrary")
     app.setApplicationName("Photo Library")
-    from PySide6.QtGui import QIcon
-
     app.setWindowIcon(QIcon(str(asset("app.png"))))  # placeholder: packaging/make_icon.py
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setFont(QFont("Segoe UI Variable", 10))
 
-    from photolib.ui.library_list import LibraryList
+    root = args.library
+    while True:
+        if root is None:
+            collection = find_collection(args.collection)
+            if collection is None:
+                return 0
+            root = pick_library(Collection(collection))
+            if root is None:
+                return 0  # the picker was closed
+        code, switch = run_library(app, Path(root), args.check)
+        if args.check or not switch:
+            return code
+        if args.collection is None and args.library is not None:
+            args.collection = Path(root).resolve().parent  # back to the picker of this library's collection
+        root = None
 
-    libraries = LibraryList(QSettings())
-    root = args.library or pick_library(libraries)
-    if root is None:
-        return 0  # the picker was closed
+
+def run_library(app, root: Path, check: Path | None) -> tuple[int, bool]:
+    """Open one library in the main window until it is closed. Returns (exit code, whether the
+    user asked to switch to another library)."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from photolib.core.db import Library, OldLayout
     from photolib.core.lock import LibraryBusy, LibraryLock
+    from photolib.ui.models import LibraryController
 
     try:
-        lock = LibraryLock(root).acquire()  # held until the app exits
+        lock = LibraryLock(root).acquire()  # held while the library is open
     except LibraryBusy as exc:
-        if args.check:
-            args.check.write_text(f"WARNING {exc}\n", encoding="utf-8")
+        if check:
+            check.write_text(f"WARNING {exc}\n", encoding="utf-8")
         else:
-            from PySide6.QtWidgets import QMessageBox
-
-            QMessageBox.warning(None, "Photo Library", str(exc))
-        return 1
-    if not args.check:
-        libraries.opened(root)
-
-    lib = Library.open(root)
+            QMessageBox.warning(None, "Photos Library", str(exc))
+        return 1, not check
+    try:
+        lib = Library.open(root)
+    except OldLayout as exc:
+        lock.release()
+        if check:
+            check.write_text(f"WARNING {exc}\n", encoding="utf-8")
+        else:
+            QMessageBox.warning(None, "Photos Library", str(exc))
+        return 1, not check
     controller = LibraryController(lib)
     engine = create_engine(controller)
     warnings: list[str] = []
     engine.warnings.connect(lambda ws: warnings.extend(w.toString() for w in ws))
     engine.load(str(qml_dir() / "Main.qml"))
-    if args.check:
-        return _self_check(app, engine, lib, args.check, warnings)
+    if check:
+        return _self_check(app, engine, lib, check, warnings), False
     if not engine.rootObjects():
-        return 1
+        return 1, False
     code = app.exec()
+    switch = engine._settings.switch_requested
     # A sync, verify or import still running stops after its current file.
     engine._backup.stop()
     engine._importer.shutdown()
@@ -185,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     del engine
     lib.close()
     lock.release()
-    return code
+    return code, switch
 
 
 def _self_check(app, engine, lib, report: Path, warnings: list[str]) -> int:

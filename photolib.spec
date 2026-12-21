@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-# One-folder build (CLAUDE.md §9): dist\PhotoLibrary\ holds
-#   PhotoLibrary.exe  the app (no console window)
-#   photolib.exe      the command line (scan / import / undo / backup)
-# sharing one _internal\ folder. build_exe.ps1 copies exiftool and ffmpeg next to them.
+# One-folder build (CLAUDE.md §9): dist\PhotosLibrary\ holds
+#   PhotosLibrary.exe  the app (no console window)
+#   photolib.exe       the command line (scan / import / undo / backup)
+# sharing one _app\ folder. build_exe.ps1 copies exiftool and ffmpeg into _app\.
+# Copy the contents of dist\PhotosLibrary\ into your PhotosLibrary folder: each library
+# (Home, Prajakta Mobile, ...) is a folder next to the program.
 from PyInstaller.utils.hooks import collect_submodules
 
 hidden = collect_submodules("pillow_heif") + [
@@ -29,8 +31,9 @@ app_exe = EXE(
     PYZ(app.pure),
     app.scripts,
     exclude_binaries=True,
-    name="PhotoLibrary",
+    name="PhotosLibrary",
     console=False,
+    contents_directory="_app",
     icon="photolib/ui/assets/app.ico",  # placeholder: packaging/make_icon.py
     upx=False,
 )
@@ -40,6 +43,7 @@ cli_exe = EXE(
     exclude_binaries=True,
     name="photolib",
     console=True,
+    contents_directory="_app",
     icon="photolib/ui/assets/app.ico",
     upx=False,
 )
@@ -51,5 +55,5 @@ coll = COLLECT(
     cli.binaries,
     cli.datas,
     upx=False,
-    name="PhotoLibrary",
+    name="PhotosLibrary",
 )

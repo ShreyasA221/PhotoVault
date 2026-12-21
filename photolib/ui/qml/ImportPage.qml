@@ -60,7 +60,7 @@ Item {
                             text: importer.step === "review" ? "Review before moving"
                                 : importer.step === "scanning" ? "Scanning the dump folder"
                                 : importer.step === "moving" ? "Moving files"
-                                : importer.step === "done" ? "Import finished" : "Import from dump"
+                                : importer.step === "done" ? "Import finished" : "Import from Inbox"
                             font.pixelSize: 28
                             font.weight: Font.DemiBold
                             Accessible.role: Accessible.Heading

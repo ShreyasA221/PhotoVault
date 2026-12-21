@@ -13,12 +13,16 @@ VIDEO_EXTS = frozenset({".mp4", ".mov", ".avi", ".mts", ".m2ts", ".3gp", ".mkv"}
 JUNK_FILES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
 JUNK_DIRS = frozenset({".trashes", ".thumbnails"})
 
-DUPLICATES_DIR = "_duplicates"
-DUMP_DIR = "_Dump"
-LIBRARY_DIR = "Library"
+# One library's folder:  <collection>\<library>\Photos  Inbox  Prints  .photoapp
+# (the collection folder, e.g. PhotosLibrary\, holds the program and the libraries)
+DUPLICATES_DIR = "Duplicates"  # inside the inbox
+DUMP_DIR = "Inbox"  # drop folders here to import
+LIBRARY_DIR = "Photos"  # the sorted photos and videos: Photos\YYYY\YYYY-MM
 UNDATED_DIR = "Undated"
 APP_DIR = ".photoapp"
 DB_NAME = "library.db"
+BACKUP_MARK = ".backup"  # only in a library's copy on a backup drive (holds the drive ID)
+OLD_LIBRARY_DIR = "Library"  # test versions before the PhotosLibrary layout
 
 DEFAULT_TAG_IGNORE: tuple[str, ...] = (
     "DCIM",

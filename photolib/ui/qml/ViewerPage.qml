@@ -252,9 +252,25 @@ Rectangle {
                                     height: 32
                                     placeholderText: "New tag"
                                     exclude: viewer.info.tags || []
-                                    onPicked: (name) => { var id = viewer.info.id; library.addTag(viewer.index, name); viewer.afterEdit(id); forceActiveFocus() }
+                                    onPicked: (name) => { var id = viewer.info.id; library.addTag(viewer.index, name, viewerKind.currentValue || "other"); viewer.afterEdit(id); forceActiveFocus() }
                                     Keys.onEscapePressed: (event) => { text = ""; visible = false; viewer.forceActiveFocus(); event.accepted = true }
-                                    onActiveFocusChanged: if (!activeFocus) visible = false
+                                    // stays open while the kind box next to it is being used
+                                    onActiveFocusChanged: if (!activeFocus && !viewerKind.activeFocus && !viewerKind.popup.visible) visible = false
+                                }
+                                ComboBox {
+                                    id: viewerKind
+                                    objectName: "viewerKind"
+                                    visible: tagInput.visible || activeFocus || popup.visible
+                                    model: library.tagKinds
+                                    textRole: "label"
+                                    valueRole: "key"
+                                    implicitHeight: 32
+                                    font.pixelSize: 12
+                                    Accessible.name: "Tag as"
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Tag as a Person, Place, Event or Other"
+                                    Component.onCompleted: currentIndex = indexOfValue("other")
+                                    onActivated: { tagInput.visible = true; tagInput.forceActiveFocus() }
                                 }
                             }
                             Label {

@@ -101,7 +101,7 @@ def test_plan_is_a_dry_run(sample_dump: Path, lib: Library, cfg: ImportConfig) -
     before = snapshot(sample_dump)
     plan_import(sample_dump, lib, cfg)
     assert snapshot(sample_dump) == before
-    assert not any((lib.root / "Library").rglob("*"))
+    assert not any((lib.root / "Photos").rglob("*"))
     assert lib.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
     assert lib.conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0] == 0
 
@@ -143,7 +143,7 @@ def test_execute_moves_files_and_records_everything(
     for src, target in {**SAMPLE_EXPECTED, **SAMPLE_SIDECARS}.items():
         assert sha1_file(lib.root / target) == before[src], target
         assert not (sample_dump / src).exists()
-    dup = sample_dump / "_duplicates/Backup/Diwali pics/DSC01234.JPG"
+    dup = sample_dump / "Duplicates/Backup/Diwali pics/DSC01234.JPG"
     assert sha1_file(dup) == before["Backup/Diwali pics/DSC01234.JPG"]
     # junk and unsupported files stay where they were
     for rel in SAMPLE_JUNK + SAMPLE_UNSUPPORTED:
@@ -159,23 +159,23 @@ def test_execute_moves_files_and_records_everything(
     row = db.execute(
         "SELECT original_name, original_relpath, kind, taken_at, date_source, date_confidence, "
         "size, sha1, camera, source, on_laptop, paired_raw_id FROM items WHERE rel_path = ?",
-        ("Library/2019/2019-10/20191027_183205.jpg",),
+        ("Photos/2019/2019-10/20191027_183205.jpg",),
     ).fetchone()
     assert row[:6] == ("DSC01234.JPG", "Family/2019 Diwali/Pune/DSC01234.JPG", "photo",
                        "2019-10-27T18:32:05", "exif", "high")
-    assert row[6] == (lib.root / "Library/2019/2019-10/20191027_183205.jpg").stat().st_size
+    assert row[6] == (lib.root / "Photos/2019/2019-10/20191027_183205.jpg").stat().st_size
     assert row[7] == before["Family/2019 Diwali/Pune/DSC01234.JPG"]
     assert row[8:11] == ("SONY ILCE-6100", "Camera", 1)
     raw_id = db.execute("SELECT id FROM items WHERE rel_path = ?",
-                        ("Library/2019/2019-10/20191027_183205.arw",)).fetchone()[0]
+                        ("Photos/2019/2019-10/20191027_183205.arw",)).fetchone()[0]
     assert row[11] == raw_id
 
-    assert item_tags(lib, "Library/2019/2019-10/20191027_183205.jpg") == {
+    assert item_tags(lib, "Photos/2019/2019-10/20191027_183205.jpg") == {
         "Family", "Diwali", "Pune", "Backup", "Diwali pics", "Camera"
     }
-    assert item_tags(lib, "Library/2021/2021-03/20210304_WA0012.jpg") == {"WhatsApp"}
+    assert item_tags(lib, "Photos/2021/2021-03/20210304_WA0012.jpg") == {"WhatsApp"}
     undated = db.execute("SELECT taken_at, date_source FROM items WHERE rel_path = ?",
-                         ("Library/Undated/scan002.jpg",)).fetchone()
+                         ("Photos/Undated/scan002.jpg",)).fetchone()
     assert undated == (None, None)
 
 
@@ -187,7 +187,7 @@ def test_undo_restores_the_dump_exactly(sample_dump: Path, lib: Library, cfg: Im
     assert undo.errors == []
     assert undo.restored == 16
     assert snapshot(sample_dump) == before
-    assert not [p for p in (lib.root / "Library").rglob("*") if p.is_file()]
+    assert not [p for p in (lib.root / "Photos").rglob("*") if p.is_file()]
     db = lib.conn
     assert db.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM item_tags").fetchone()[0] == 0
@@ -218,11 +218,11 @@ def test_undo_refuses_to_overwrite(sample_dump: Path, lib: Library, cfg: ImportC
     assert undo.restored == 15
 
 
-def test_second_import_finds_duplicates_in_library(
+def test_second_import_findsDuplicates_in_library(
     sample_dump: Path, lib: Library, cfg: ImportConfig, dump: Path
 ) -> None:
     execute_plan(plan_import(sample_dump, lib, cfg), lib, cfg)
-    kept = "Library/2019/2019-10/20191027_183205.jpg"
+    kept = "Photos/2019/2019-10/20191027_183205.jpg"
     (dump / "Trips/Pune").mkdir(parents=True)
     shutil.copy2(lib.root / kept, dump / "Trips/Pune/copy.jpg")
     make_image(dump / "Trips/Pune/new.jpg", datetime(2019, 10, 27, 18, 32, 5), **SONY)
@@ -230,11 +230,11 @@ def test_second_import_finds_duplicates_in_library(
     plan = plan_import(dump, lib, cfg)
     assert [d.duplicate_of for d in plan.duplicates] == [kept]
     # same second as three existing library files -> next free suffix
-    assert [i.target_rel for i in plan.items] == ["Library/2019/2019-10/20191027_183205_3.jpg"]
+    assert [i.target_rel for i in plan.items] == ["Photos/2019/2019-10/20191027_183205_3.jpg"]
 
     result = execute_plan(plan, lib, cfg)
     assert "Trips" in item_tags(lib, kept)
-    assert (dump / "_duplicates/Trips/Pune/copy.jpg").exists()
+    assert (dump / "Duplicates/Trips/Pune/copy.jpg").exists()
 
     undo_import(lib, result.import_id)
     assert "Trips" not in item_tags(lib, kept)
@@ -283,7 +283,7 @@ def test_recover_pending_move_after_crash(sample_dump: Path, lib: Library, cfg: 
     """A crash between moving a file and recording it leaves a pending move row."""
     src = sample_dump / "Oct 2019 Goa/beach.jpg"
     sha1 = sha1_file(src)
-    dst = lib.root / "Library/2019/2019-10/20191001_000000.jpg"
+    dst = lib.root / "Photos/2019/2019-10/20191001_000000.jpg"
     import_id = lib.conn.execute(
         "INSERT INTO imports(started_at, dump_path, file_count, status) VALUES ('x', ?, 0, 'running')",
         (str(sample_dump),),
@@ -337,7 +337,7 @@ def test_cross_volume_copy_that_fails_verification_keeps_source(
     result = execute_plan(plan_import(sample_dump, lib, cfg), lib, cfg)
     assert len(result.errors) == 1
     assert (sample_dump / "Oct 2019 Goa/beach.jpg").exists()
-    assert not (lib.root / "Library/2019/2019-10/20191001_000000.jpg").exists()
+    assert not (lib.root / "Photos/2019/2019-10/20191001_000000.jpg").exists()
     assert lib.conn.execute("SELECT COUNT(*) FROM moves WHERE moved_at IS NULL").fetchone()[0] == 0
 
 
@@ -352,6 +352,6 @@ def test_long_and_unicode_paths(dump: Path, lib: Library, cfg: ImportConfig) -> 
     before = snapshot(dump)
     result = execute_plan(plan_import(dump, lib, cfg), lib, cfg)
     assert result.errors == [] and result.moved == 1
-    assert (lib.root / "Library/2020/2020-01/20200101_101010.jpg").exists()
+    assert (lib.root / "Photos/2020/2020-01/20200101_101010.jpg").exists()
     undo_import(lib, result.import_id)
     assert snapshot(dump) == before

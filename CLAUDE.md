@@ -11,7 +11,7 @@ A local Windows desktop app that turns ~196 GB of unsorted family photos and vid
 
 These are photos that can't be replaced. Every change to files on disk must follow these rules.
 
-1. **Never delete a user file.** Duplicates go to `_Dump\_duplicates\`; removed items go to `_Removed\` on the backup drives. The user empties these by hand.
+1. **Never delete a user file.** Duplicates go to `Inbox\Duplicates\`; removed items go to `Removed\` on the backup drives. The user empties these by hand.
 2. **Dry run first.** Every import produces a report the user approves before any file moves.
 3. **Every move is logged** in the `moves` table (undo log), so a whole import can be reversed.
 4. **Verify after every move or copy:** check the size, plus the SHA-1 hash for backup copies.
@@ -27,11 +27,11 @@ These are photos that can't be replaced. Every change to files on disk must foll
 | --- | --- |
 | Language / UI | Python 3.12+, PySide6, **Qt Quick (QML)** with the `FluentWinUI3` style (Qt ≥ 6.8), dark theme by default |
 | Organizing | Files are **moved** from the dump folder into the library, not copied |
-| Folder layout | Flat `Library\YYYY\YYYY-MM\` |
+| Folder layout | One `PhotosLibrary\` collection folder holds the program and one folder per library (`Home\`, `Prajakta Mobile\`, …); photos in each library's flat `Photos\YYYY\YYYY-MM\` |
 | Tags | Original folder names become tags automatically, plus manual tags |
 | People tags | Manual in v1; offline face grouping in v2 |
 | Storage | **Laptop = all photos and videos. Two external drives = a full copy each.** Nothing is ever offloaded from the laptop |
-| Paths | Library, dump and backup drives are all configurable in Settings; nothing hard-coded |
+| Paths | A library is its folder; Inbox and backup drives are configurable in Settings; nothing hard-coded |
 | Backup drives | Up to 2 targets, identified by an ID file, not by drive letter |
 
 ---
@@ -52,27 +52,40 @@ Supported extensions: photos `jpg jpeg heic heif png webp arw cr2 cr3 nef dng`; 
 ## 4. Library layout on disk
 
 ```
-<library>\                        # configurable
-  _Dump\                          # user drops folders here; app empties it
-    _duplicates\
-  Library\
-    2019\2019-10\
-      20191027_183205.jpg
-      20191027_183205.arw          # RAW shares its JPG's name
-      20191027_183205_2.jpg        # 2nd shot in the same second
-    2021\2021-03\
-      20210304_WA0012.jpg          # WhatsApp: date only + WA counter
-    Undated\
-  .photoapp\
-    library.db                    # SQLite (WAL)
-    thumbs\                       # grid thumbnails (cache, rebuildable)
-    previews\                     # video poster frames (cache)
+PhotosLibrary\                     # the collection: the program plus one folder per library
+  PhotosLibrary.exe                # the app (opens the library picker)
+  photolib.exe                     # the command line
+  _app\                            # program files, exiftool, ffmpeg
+  Home\                            # a library (a new library = a new folder)
+    Inbox\                         # user drops folders here; the app empties it
+      Duplicates\
+    Photos\
+      2019\2019-10\
+        20191027_183205.jpg
+        20191027_183205.arw          # RAW shares its JPG's name
+        20191027_183205_2.jpg        # 2nd shot in the same second
+      2021\2021-03\
+        20210304_WA0012.jpg          # WhatsApp: date only + WA counter
+      Undated\
+    Prints\                        # print exports (copies)
+    .photoapp\
+      library.db                    # SQLite (WAL)
+      library.lock
+      thumbs\                       # grid thumbnails (cache, rebuildable)
+      previews\                     # video poster frames (cache)
+  Prajakta Mobile\                 # another library, same layout
 
-<drive A>\PhotoArchive\           # full Library\ tree + copy of library.db
-  .photoapp-backup-id
-  _Removed\
-<drive B>\PhotoArchive\           # same
+<drive>\PhotosLibrary\             # a clone of the collection, one per backup drive
+  PhotosLibrary.exe, photolib.exe, _app\   # copied by sync (built app only)
+  Home\
+    Photos\                        # full copy of the library's photos
+    .photoapp\library.db           # checked copy of the database, plus thumbs\ and previews\
+    Removed\                       # drive copies of items removed on the laptop
+    .backup\drive-id               # the drive's UUID; this folder marks a backup copy
+    .backup\DatabaseHistory\       # previous database copies (last 10)
 ```
+
+A library folder that contains `.backup\` is a backup copy: the app opens it **view only** (browse and search; no import, tagging, printing or sync). The app can be started from the drive.
 
 ### Naming rules
 - Normal: `YYYYMMDD_HHMMSS.ext`. A clash adds `_2`, `_3`, …
@@ -93,7 +106,7 @@ Supported extensions: photos `jpg jpeg heic heif png webp arw cr2 cr3 nef dng`; 
    4. A date in the folder name (`2019 Diwali`, `Oct 2019 Goa`)
    5. File modified time → `low` confidence
    6. Nothing found → `Undated\`
-3. **Detect duplicates:** group by size, then SHA-1. An exact duplicate is not imported again, but its folder-name tags are added to the existing item. The file goes to `_Dump\_duplicates\`.
+3. **Detect duplicates:** group by size, then SHA-1. An exact duplicate is not imported again, but its folder-name tags are added to the existing item. The file goes to `Inbox\Duplicates\`.
 4. **Pair RAW + JPG** that share a stem and timestamp.
 5. **Make tags from the folder path.** `Family\2019 Diwali\Pune` → `Family`, `Diwali`, `Pune`. Strip years and dates from names. Drop names on the ignore list (default: `DCIM`, `100MSDCF`, `Camera`, `New folder`, `Photos`, `WhatsApp Images`, `WhatsApp Video`, `Pictures`, `Images`, `Misc`). The list is user-editable. Match tags case-insensitively and suggest merges for near-identical names (`diwali 2019` / `Diwali` / `DIWALI pics`).
 6. **Detect the camera clock offset** (nice-to-have): compare camera vs. phone timestamps within the same source folder, and suggest a shift per folder.
@@ -120,11 +133,11 @@ Use worker processes (`multiprocessing` / `concurrent.futures.ProcessPoolExecuto
 
 ## 7. Backup sync
 
-- Each drive is identified by `.photoapp-backup-id` (a UUID) in its `PhotoArchive\` root. Never by drive letter.
+- Each drive is identified by `.backup\drive-id` (a UUID) in the library's folder on the drive (`<drive>\PhotosLibrary\<library>\`). Never by drive letter. Sync is per library.
 - Sync runs when a known drive is plugged in (prompt), or when the user presses *Sync now*.
-- Sync copies items that are missing or changed on that drive, verifies each copy's SHA-1, and records it in `backup_files`. Then it copies `library.db` to the drive, only if the copy passes `PRAGMA integrity_check`. The previous copy moves to `PhotoArchive\_DatabaseHistory\` (the last 10 are kept).
+- Sync copies items that are missing or changed on that drive, verifies each copy's SHA-1, and records it in `backup_files`. Then it copies `library.db` to the drive, only if the copy passes `PRAGMA integrity_check`. The previous copy moves to `.backup\DatabaseHistory\` (the last 10 are kept). The thumbnail caches and (built app only) the program are copied too, so the drive can be browsed on its own.
 - Before starting, check free space. If there isn't enough, stop and report how much is needed.
-- A deletion on the laptop is **never** propagated as a delete: the drive's copy moves to `_Removed\`, and each such move is logged in `_Removed\removed-log.txt`.
+- A deletion on the laptop is **never** propagated as a delete: the drive's copy moves to `Removed\`, and each such move is logged in `Removed\removed-log.txt`.
 - **No offload:** sync never removes anything from the laptop. If a library file is missing or changed on the laptop, sync reports it and leaves that file's drive copy untouched.
 - *Verify backup*: re-hash every file on a drive.
 - Warn when a drive's last sync is more than 60 days old.
@@ -194,7 +207,7 @@ vendor/        # exiftool.exe, ffmpeg.exe (git-ignored, with a download script)
    `python -m photolib.cli scan <dump>` (dry-run report), `import <dump> --library <path>`, `undo <import_id>`. Dates, duplicates, RAW pairing, folder tags, ignore list, SQLite, undo log. Fully tested with generated fixtures, then run on a **copied** folder of ~2,000 real photos.
 2. **Browse UI:** main window, timeline grid, thumbnails, viewer, info panel.
 3. **Tags, albums, search:** tag editor, bulk tagging, rename/merge, albums, combined search, saved searches.
-4. **Backup:** drive IDs, sync, verify, `_Removed\`, drive-plugged-in prompt.
+4. **Backup:** drive IDs, sync, verify, `Removed\`, drive-plugged-in prompt.
 5. **Polish and package:** import screen in the UI, settings, PyInstaller build.
 6. **Print queue:** pick photos for lab prints, export them to one folder, and track what has been printed (see §13).
 
@@ -212,7 +225,7 @@ Goal: pick photos for albums, copy them into one folder for the lab, and remembe
 |---|---|---|
 | `none` | Never queued | default |
 | `queued` | Picked for printing | **P** key / *Add to print* |
-| `exported` | Copied to the To Be Printed folder | *Export* |
+| `exported` | Copied to the Prints folder | *Export* |
 | `printed` | Prints collected | *Mark exported as printed* |
 
 - Re-adding a printed photo shows "Printed on <date>. Add again?" It is allowed, for extra copies.
@@ -230,9 +243,9 @@ Goal: pick photos for albums, copy them into one folder for the lab, and remembe
 - *Mark exported as printed* button (shown when any photos are exported).
 
 ### Export
-The destination is a setting (default `<library>\To Be Printed\`), one flat folder:
+The destination is a setting (default `<library>\Prints\`), one flat folder:
 ```
-To Be Printed\
+Prints\
   20191027_183205.jpg
   20191027_184501.jpg
   20210304_WA0012.jpg
@@ -244,10 +257,10 @@ To Be Printed\
 
 ### After the lab
 - *Mark exported as printed* → all `exported` photos become `printed`, with `printed_at` = today.
-- Then offer to empty the To Be Printed folder. It holds copies only, but ask first.
+- Then offer to empty the Prints folder. It holds copies only, but ask first.
 
 ### Database
-- `print_items(id, item_id, status, added_at, exported_at, printed_at, export_path)`: one row per time a photo is printed, so reprints keep their own history. `export_path` is the file name written in the To Be Printed folder; emptying the folder deletes only those files.
+- `print_items(id, item_id, status, added_at, exported_at, printed_at, export_path)`: one row per time a photo is printed, so reprints keep their own history. `export_path` is the file name written in the Prints folder; emptying the folder deletes only those files.
 
 ### Tests
 - Queue → export → mark printed → re-add shows the warning.
@@ -256,9 +269,9 @@ To Be Printed\
 - Videos rejected.
 
 ## Working conventions
-- Several libraries per computer (e.g. one per family member): without `--library` the app starts with a library picker. Only the list of library folders is kept in the app settings; everything else, the library's display name included, lives in that library's own database.
+- Several libraries per computer (e.g. one per family member): each library is a folder in the `PhotosLibrary\` collection; its name is the folder name. Without `--library` the app shows the libraries of its collection (the built app's own folder; `--collection` when run from source) and remembers the last one opened. The sidebar's library button switches library in the same window. Everything about a library lives in its own database.
 - One program per library at a time: the app and every CLI command hold an OS lock on `.photoapp\library.lock` (released automatically if the process dies).
-- Files moved into `Library\` lose the read-only flag (common on files from cards and CDs); files set aside in `_duplicates\` keep it.
+- Files moved into `Photos\` lose the read-only flag (common on files from cards and CDs); files set aside in `Duplicates\` keep it.
 - Tests never use the real settings store: `tests/conftest.py` sends every `QSettings()` to a temp .ini.
 - Windows 11 is the target; use `pathlib` everywhere and handle long paths and non-ASCII (Marathi) folder names.
 - Small, reviewed commits per milestone step; type hints; `pytest` must pass before each commit.

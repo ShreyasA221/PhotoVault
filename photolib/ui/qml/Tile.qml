@@ -32,8 +32,7 @@ Item {
             cache: true
             fillMode: Image.PreserveAspectCrop
             sourceSize: Qt.size(320, 320)
-            opacity: status === Image.Ready ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 120 } }
+            visible: status === Image.Ready  // no fade: a thumbnail from memory shows at once
         }
         Icon {
             // no thumbnail (e.g. a video without ffmpeg installed)

@@ -29,7 +29,8 @@ except ImportError:  # pragma: no cover
 
 def find_ffmpeg() -> Path | None:
     if getattr(sys, "frozen", False):
-        candidates = [Path(sys.executable).resolve().parent / "ffmpeg.exe"]
+        app_dir = Path(sys.executable).resolve().parent
+        candidates = [app_dir / "_app" / "ffmpeg.exe", app_dir / "ffmpeg.exe"]
     else:
         candidates = [Path(__file__).resolve().parents[2] / "vendor" / "ffmpeg.exe"]
     for c in candidates:
