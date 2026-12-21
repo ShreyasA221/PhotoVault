@@ -115,15 +115,15 @@ def test_dump_path_setting(empty: LibraryController, cfg: ImportConfig, tmp_path
     assert "Nothing to import" in ic.message
 
 
-def test_choose_another_library(qapp, tmp_path: Path) -> None:  # noqa: F811
-    store = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
-    a = AppSettings(tmp_path, store)
-    assert not a.restartNeeded
-    assert a.chooseLibrary(str(tmp_path / "missing")) != ""
-    other = tmp_path / "lib2"
-    other.mkdir()
-    assert a.chooseLibrary(str(other)) == ""
-    assert a.restartNeeded and store.value("library_root") == str(other.resolve())
+def test_switch_library_starts_the_picker(qapp, tmp_path: Path) -> None:  # noqa: F811
+    from photolib.ui.app_settings import picker_command
+
+    launched: list = []
+    a = AppSettings(tmp_path, QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat),
+                    launcher=lambda *cmd: launched.append(cmd) or False)
+    assert a.switchLibrary() != ""  # could not start: says so, and this window stays open
+    program, args, _cwd = launched[0]
+    assert (program, args) == picker_command()[:2] and "--library" not in args
 
 
 def test_qml_import_screen(empty: LibraryController, cfg: ImportConfig, tmp_path: Path) -> None:

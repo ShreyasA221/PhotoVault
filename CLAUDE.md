@@ -256,6 +256,7 @@ To Be Printed\
 - Videos rejected.
 
 ## Working conventions
+- Several libraries per computer (e.g. one per family member): without `--library` the app starts with a library picker. Only the list of library folders is kept in the app settings; everything else, the library's display name included, lives in that library's own database.
 - One program per library at a time: the app and every CLI command hold an OS lock on `.photoapp\library.lock` (released automatically if the process dies).
 - Files moved into `Library\` lose the read-only flag (common on files from cards and CDs); files set aside in `_duplicates\` keep it.
 - Tests never use the real settings store: `tests/conftest.py` sends every `QSettings()` to a temp .ini.

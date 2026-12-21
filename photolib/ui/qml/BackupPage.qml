@@ -22,11 +22,6 @@ Item {
         onAccepted: page.settingsError = importer.setDumpPath(selectedFolder.toString())
     }
     FolderDialog {
-        id: libraryDialog
-        title: "Choose a library folder"
-        onAccepted: page.settingsError = appSettings.chooseLibrary(selectedFolder.toString())
-    }
-    FolderDialog {
         id: printDialog
         title: "Choose the folder for lab prints"
         onAccepted: page.settingsError = prints.setPrintFolder(selectedFolder.toString())
@@ -262,11 +257,15 @@ Item {
                     columnSpacing: 16
                     rowSpacing: 10
                     Label { text: "Library"; font.pixelSize: 13; color: Theme.textDim }
-                    Label { text: library.libraryRoot; font.pixelSize: 13 }
+                    Label { text: library.libraryName + "  ·  " + library.libraryRoot; font.pixelSize: 13 }
                     RowLayout {
                         spacing: 8
                         FlatButton { variant: "field"; text: "Open folder"; onClicked: Qt.openUrlExternally("file:///" + library.libraryRoot.replace(/\\/g, "/")) }
-                        FlatButton { variant: "field"; text: "Use another library…"; onClicked: libraryDialog.open() }
+                        FlatButton {
+                            variant: "field"; text: "Switch library…"
+                            tip: "Close this library and choose another (or make a new one)"
+                            onClicked: page.settingsError = appSettings.switchLibrary()
+                        }
                     }
                     Label { text: "Dump folder"; font.pixelSize: 13; color: Theme.textDim }
                     Label { text: importer.dumpPath; font.pixelSize: 13 }
@@ -282,11 +281,6 @@ Item {
                             onClicked: page.settingsError = prints.setPrintFolder("")
                         }
                     }
-                }
-                Label {
-                    visible: appSettings.restartNeeded
-                    text: "Restart the app to open " + appSettings.nextLibrary + "."
-                    color: Theme.warn
                 }
                 Label {
                     visible: page.settingsError !== ""

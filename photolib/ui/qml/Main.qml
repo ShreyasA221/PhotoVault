@@ -9,7 +9,7 @@ ApplicationWindow {
     minimumWidth: 1000
     minimumHeight: 600
     visible: true
-    title: "Photo Library"
+    title: "Photo Library – " + library.libraryName
     color: Theme.bg
     font.family: Theme.fontFamily
     font.pixelSize: 14

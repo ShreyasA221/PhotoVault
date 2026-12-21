@@ -82,9 +82,38 @@ def dispose_all_engines() -> None:
         dispose_engine(engine)
 
 
+def pick_library(libraries) -> Path | None:
+    """Show the library picker; the chosen folder, or None if it was closed."""
+    from PySide6.QtCore import QCoreApplication, QEventLoop
+    from PySide6.QtQml import QQmlApplicationEngine
+
+    from photolib.ui.picker import PickerController
+
+    app = QCoreApplication.instance()
+    # Closing the picker must not quit the app before the library window opens.
+    app.setQuitOnLastWindowClosed(False)
+    picker = PickerController(libraries)
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("picker", picker)
+    engine.load(str(qml_dir() / "LibraryPicker.qml"))
+    if not engine.rootObjects():
+        return None
+    window = engine.rootObjects()[0]
+    loop = QEventLoop()
+    picker.chosen.connect(lambda _path: loop.quit())
+    window.visibleChanged.connect(lambda visible: visible or loop.quit())  # closed
+    loop.exec()
+    window.close()
+    window.deleteLater()
+    engine.deleteLater()
+    QCoreApplication.sendPostedEvents(None, 0)
+    app.setQuitOnLastWindowClosed(True)
+    return picker.choice
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="photolib-ui")
-    parser.add_argument("--library", type=Path, help="library root (remembered for next time)")
+    parser.add_argument("--library", type=Path, help="open this library (no picker)")
     parser.add_argument("--check", type=Path, metavar="REPORT",
                         help=argparse.SUPPRESS)  # packaging smoke test: load the UI offscreen, write warnings, exit
     args = parser.parse_args(argv)
@@ -96,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtGui import QFont
     from PySide6.QtQuickControls2 import QQuickStyle
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtWidgets import QApplication
 
     from photolib.core.db import Library
     from photolib.ui.models import LibraryController
@@ -111,13 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     app.setFont(QFont("Segoe UI Variable", 10))
 
-    settings = QSettings()
-    root = args.library or (Path(settings.value("library_root")) if settings.value("library_root") else None)
-    if root is None or not root.is_dir():
-        chosen = QFileDialog.getExistingDirectory(None, "Choose the photo library folder")
-        if not chosen:
-            return 1
-        root = Path(chosen)
+    from photolib.ui.library_list import LibraryList
+
+    libraries = LibraryList(QSettings())
+    root = args.library or pick_library(libraries)
+    if root is None:
+        return 0  # the picker was closed
     from photolib.core.lock import LibraryBusy, LibraryLock
 
     try:
@@ -131,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
             QMessageBox.warning(None, "Photo Library", str(exc))
         return 1
     if not args.check:
-        settings.setValue("library_root", str(root))
+        libraries.opened(root)
 
     lib = Library.open(root)
     controller = LibraryController(lib)

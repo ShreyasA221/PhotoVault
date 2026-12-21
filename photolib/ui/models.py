@@ -500,6 +500,13 @@ class LibraryController(QObject):
 
     allYears = Property("QVariantList", _get_all_years, notify=changed)
 
+    def _get_library_name(self) -> str:
+        from photolib.ui.library_list import NAME_KEY
+
+        return self._lib.setting(NAME_KEY) or self._lib.root.name
+
+    libraryName = Property(str, _get_library_name, constant=True)
+
     def _get_root(self) -> str:
         return str(self._lib.root)
 
