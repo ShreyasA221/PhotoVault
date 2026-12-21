@@ -1,9 +1,12 @@
 # Downloads the two programs the app bundles into vendor\ (git-ignored, CLAUDE.md §10):
 #   exiftool.exe + exiftool_files\   dates and camera info from photos, RAW and videos (exiftool.org)
 #   ffmpeg.exe                       video poster frames (gyan.dev "release essentials" build)
-# Run once per machine, before build_exe.ps1. Both are optional: without them the app uses its
+# setup.ps1 runs this; run it by hand to retry. Both are optional: without them the app uses its
 # built-in readers (fewer formats) and shows no video posters.
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"  # the progress bar makes Invoke-WebRequest very slow in PS 5.1
+# Windows PowerShell 5.1 may default to old TLS versions that these sites refuse.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 Set-Location $PSScriptRoot
 $vendor = Join-Path $PSScriptRoot "vendor"
 New-Item -ItemType Directory $vendor -Force | Out-Null
@@ -19,6 +22,7 @@ try {
         $dir = Get-ChildItem "$tmp\exiftool" -Directory | Select-Object -First 1
         Copy-Item (Join-Path $dir.FullName "exiftool(-k).exe") "$vendor\exiftool.exe"
         Copy-Item (Join-Path $dir.FullName "exiftool_files") $vendor -Recurse -Force
+        if (-not (Test-Path "$vendor\exiftool_files")) { throw "ExifTool's exiftool_files folder is missing" }
     } else { Write-Host "vendor\exiftool.exe already there" }
 
     if (-not (Test-Path "$vendor\ffmpeg.exe")) {
@@ -32,5 +36,10 @@ try {
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
-& "$vendor\exiftool.exe" -ver
-& "$vendor\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+# Both must actually run on this machine.
+$exifVer = & "$vendor\exiftool.exe" -ver
+if ($LASTEXITCODE -ne 0 -or -not $exifVer) { throw "vendor\exiftool.exe does not run" }
+Write-Host "ExifTool $exifVer"
+$ffVer = & "$vendor\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+if (-not $ffVer) { throw "vendor\ffmpeg.exe does not run" }
+Write-Host $ffVer
