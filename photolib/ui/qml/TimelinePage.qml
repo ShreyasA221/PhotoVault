@@ -255,7 +255,7 @@ Item {
                         required property string title
                         required property string meta
                         required property var tiles
-                        width: ListView.view.width
+                        width: ListView.view ? ListView.view.width : 0
                         height: rowType === "header" ? 52 : grid.tileSize + Theme.tileGap
 
                         RowLayout {
@@ -364,7 +364,7 @@ Item {
                         id: yearButton
                         required property var modelData
                         readonly property bool current: grid.currentYear === modelData.year
-                        width: ListView.view.width
+                        width: ListView.view ? ListView.view.width : 0
                         height: 22
                         hoverEnabled: true
                         Accessible.name: "Jump to " + modelData.label

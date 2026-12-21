@@ -38,7 +38,7 @@ Popup {
             model: popup.matches
             delegate: ItemDelegate {
                 required property string modelData
-                width: ListView.view.width
+                width: ListView.view ? ListView.view.width : 0
                 text: modelData
                 onClicked: { library.tagSelection([modelData], "other"); popup.close() }
             }

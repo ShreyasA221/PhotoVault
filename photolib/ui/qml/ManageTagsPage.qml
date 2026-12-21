@@ -90,7 +90,7 @@ Item {
                 required property string name
                 required property string kind
                 required property int count
-                width: ListView.view.width
+                width: ListView.view ? ListView.view.width : 0
                 height: 44
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#303030" }
 

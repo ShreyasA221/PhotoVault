@@ -59,7 +59,7 @@ TextField {
             delegate: ItemDelegate {
                 required property string modelData
                 required property int index
-                width: ListView.view.width
+                width: ListView.view ? ListView.view.width : 0
                 height: 32
                 text: modelData
                 highlighted: ListView.isCurrentItem
