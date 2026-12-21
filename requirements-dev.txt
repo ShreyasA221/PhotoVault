@@ -1,0 +1,4 @@
+# Everything for development: the app's packages plus tests and the exe build.
+-r requirements.txt
+pytest==9.2.0
+pyinstaller==6.22.3

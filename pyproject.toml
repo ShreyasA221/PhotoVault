@@ -1,0 +1,19 @@
+[project]
+name = "photolib"
+version = "0.1.0"
+description = "Local, offline family photo library"
+requires-python = ">=3.12"
+# Exact tested versions are pinned in requirements.txt / requirements-dev.txt
+dependencies = [
+    "Pillow",
+    "pillow-heif",
+    "PyExifTool",
+    "PySide6>=6.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pyinstaller"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
