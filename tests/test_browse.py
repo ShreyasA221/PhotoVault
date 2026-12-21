@@ -6,17 +6,7 @@ import pytest
 
 from photolib.core import browse
 from photolib.core.browse import BrowseFilter
-from photolib.core.config import ImportConfig
 from photolib.core.db import Library
-from photolib.core.importer import execute_plan, plan_import
-
-
-@pytest.fixture
-def imported(sample_dump: Path, library_root: Path, cfg: ImportConfig):
-    lib = Library.open(library_root)
-    execute_plan(plan_import(sample_dump, lib, cfg), lib, cfg)
-    yield lib
-    lib.close()
 
 
 def names(items) -> list[str]:
@@ -41,7 +31,7 @@ def test_filters_and_sorts(imported: Library) -> None:
     assert videos[0].duration == 3.0
     photos = browse.query_items(conn, BrowseFilter(kind="photo"))
     assert all(i.kind != "video" for i in photos) and len(photos) == 10
-    no_wa = browse.query_items(conn, BrowseFilter(hide_whatsapp=True))
+    no_wa = browse.query_items(conn, BrowseFilter(hidden_sources=("WhatsApp",)))
     assert not any("_WA" in n for n in names(no_wa))
     oldest = browse.query_items(conn, BrowseFilter(sort="taken_asc"))
     assert names(oldest)[0] == "20150601_120000.jpg" and names(oldest)[-1] == "scan002.jpg"

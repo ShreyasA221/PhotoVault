@@ -10,14 +10,31 @@ Rectangle {
     property var info: ({})
     property bool showInfo: true
     readonly property bool isVideo: info.kind === "video"
-    readonly property bool playable: isVideo && info.onLaptop === true
+    // offloaded videos play straight from a plugged-in backup drive
+    readonly property bool playable: isVideo && (info.onLaptop === true || info.onDrive === true)
+    readonly property string driveNames: {
+        var names = backup.drives.map(d => d.label)
+        return names.length === 0 ? "a backup drive" : names.join(" or ")
+    }
     signal closed()
 
     color: Theme.viewerBg
     focus: true
 
     function refresh() { info = library.details(index) }
+    // After a tag edit the list may have changed (e.g. the item left a tag search): follow the item.
+    function afterEdit(itemId) {
+        var i = library.indexOfItem(itemId)
+        if (i >= 0) { if (i !== index) index = i; else refresh() }
+        else if (library.count === 0) closed()
+        else { index = Math.min(index, library.count - 1); refresh() }
+    }
     function go(i) { if (i >= 0 && i < library.count) index = i }
+
+    Connections {
+        target: backup
+        function onDrivesChanged() { if (viewer.isVideo && !viewer.info.onLaptop) viewer.refresh() }
+    }
 
     onIndexChanged: { refresh(); strip.positionViewAtIndex(index, ListView.Center) }
     Component.onCompleted: { refresh(); strip.positionViewAtIndex(index, ListView.Center); forceActiveFocus() }
@@ -104,7 +121,7 @@ Rectangle {
 
                     // Video only on the backup drives
                     Rectangle {
-                        visible: viewer.isVideo && viewer.info.onLaptop === false
+                        visible: viewer.isVideo && viewer.info.onLaptop === false && !viewer.playable
                         anchors.fill: photo
                         radius: 8
                         color: Qt.rgba(10 / 255, 10 / 255, 10 / 255, 0.72)
@@ -140,7 +157,7 @@ Rectangle {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: "Connect Drive A or Drive B to play it. It will start playing as soon as a drive is plugged in."
+                                    text: "Connect " + viewer.driveNames + " to play it. It will start playing as soon as a drive is plugged in."
                                     color: Theme.textMuted
                                     lineHeight: 1.5
                                     horizontalAlignment: Text.AlignHCenter
@@ -262,14 +279,12 @@ Rectangle {
                                 spacing: 6
                                 Repeater {
                                     model: viewer.info.tags || []
-                                    delegate: Rectangle {
+                                    delegate: Chip {
                                         required property string modelData
-                                        height: 28
-                                        width: chipLabel.implicitWidth + 20
-                                        radius: 14
-                                        color: Theme.hover
-                                        border.color: Theme.fieldBorder
-                                        Label { id: chipLabel; anchors.centerIn: parent; text: parent.modelData; font.pixelSize: 13 }
+                                        text: modelData
+                                        fontSize: 13
+                                        removable: true
+                                        onRemoved: { var id = viewer.info.id; library.removeTagFromItem(viewer.index, modelData); viewer.afterEdit(id) }
                                     }
                                 }
                                 AbstractButton {
@@ -284,24 +299,18 @@ Rectangle {
                                         radius: 14
                                         color: addTagButton.hovered ? "#252525" : "transparent"
                                         border.color: addTagButton.visualFocus ? Theme.accent : "#555555"
-                                        // dashed borders aren't built in; a dim solid one reads the same at this size
                                     }
                                     contentItem: Label { id: addLabel; text: "+ Add tag"; font.pixelSize: 13; color: Theme.textSoft; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                 }
-                                TextField {
+                                TagInput {
                                     id: tagInput
                                     visible: false
-                                    width: 160
+                                    width: 180
                                     height: 32
                                     placeholderText: "New tag"
-                                    font.pixelSize: 13
-                                    onAccepted: {
-                                        if (library.addTag(viewer.index, text)) viewer.refresh()
-                                        text = ""
-                                        visible = false
-                                        viewer.forceActiveFocus()
-                                    }
-                                    Keys.onEscapePressed: { text = ""; visible = false; viewer.forceActiveFocus() }
+                                    exclude: viewer.info.tags || []
+                                    onPicked: (name) => { var id = viewer.info.id; library.addTag(viewer.index, name); viewer.afterEdit(id); forceActiveFocus() }
+                                    Keys.onEscapePressed: (event) => { text = ""; visible = false; viewer.forceActiveFocus(); event.accepted = true }
                                     onActiveFocusChanged: if (!activeFocus) visible = false
                                 }
                             }
@@ -380,7 +389,7 @@ Rectangle {
                             Label {
                                 visible: (viewer.info.storedOn || []).length < 2
                                 Layout.fillWidth: true
-                                text: "Not on a backup drive yet. Backup comes in milestone 4."
+                                text: "No backup drives yet. Add one on the Backup page (click Backup in the sidebar)."
                                 font.pixelSize: 12
                                 color: Theme.textDim
                                 wrapMode: Text.WordWrap

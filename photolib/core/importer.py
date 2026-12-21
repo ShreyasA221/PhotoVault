@@ -632,7 +632,18 @@ def undo_import(lib: Library, import_id: int) -> UndoResult:
         src, dst = Path(to), Path(frm)  # moving back
         lsrc = fileops.long_path(src)
         if not lsrc.is_file():
-            result.errors.append(f"missing, cannot move back: {src}")
+            try:
+                rel_missing = src.relative_to(lib.root).as_posix()
+            except ValueError:
+                rel_missing = None
+            offloaded = rel_missing and conn.execute(
+                "SELECT 1 FROM items WHERE rel_path = ? AND on_laptop = 0", (rel_missing,)).fetchone()
+            if offloaded:
+                result.errors.append(
+                    f"{src.name} is only on the backup drives (video offloaded); copy it back from a "
+                    f"backup drive to {src} and run undo again")
+            else:
+                result.errors.append(f"missing, cannot move back: {src}")
             continue
         if fileops.long_path(dst).exists():
             result.errors.append(f"{dst} exists again; not overwriting it with {src}")
@@ -650,6 +661,10 @@ def undo_import(lib: Library, import_id: int) -> UndoResult:
         except ValueError:
             rel = None
         if rel:
+            # Its backup copies stay on the drives; the next sync moves them to _Removed.
+            conn.execute(
+                "DELETE FROM backup_files WHERE item_id IN "
+                "(SELECT id FROM items WHERE rel_path = ? AND import_id = ?)", (rel, import_id))
             conn.execute("DELETE FROM items WHERE rel_path = ? AND import_id = ?", (rel, import_id))
         conn.execute("UPDATE moves SET undone_at = ? WHERE id = ?", (now_iso(), move_id))
         conn.commit()

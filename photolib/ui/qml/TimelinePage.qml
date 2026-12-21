@@ -6,7 +6,12 @@ import "Icons.js" as Icons
 Item {
     id: page
     property string heading: "Timeline"
+    property bool smartAlbumHint: false
     signal open(int index)
+    signal addTags()
+    signal addToAlbum()
+
+    function focusSearch() { search.focusInput() }
 
     // Scroll so the item at `itemIndex` is on screen (after closing the viewer).
     function reveal(itemIndex) {
@@ -38,29 +43,10 @@ Item {
                     Accessible.role: Accessible.Heading
                 }
 
-                // Tag search: milestone 3
-                Rectangle {
+                SearchBar {
+                    id: search
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 180
-                    implicitHeight: 36
-                    radius: 6
-                    color: Theme.field
-                    border.color: Theme.fieldBorder
-                    opacity: 0.7
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; radius: 1; color: "#4a4a4a" }
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 8
-                        Icon { path: Icons.search; size: 16; color: Theme.textMuted; strokeWidth: 1.8 }
-                        Label {
-                            Layout.fillWidth: true
-                            text: "Tag search arrives in milestone 3"
-                            color: Theme.textDim
-                            elide: Text.ElideRight
-                        }
-                    }
+                    Layout.minimumWidth: 220
                 }
 
                 // All / Photos / Videos
@@ -88,10 +74,33 @@ Item {
                 }
 
                 FlatButton {
+                    id: sourceButton
                     variant: "field"
-                    text: library.hideWhatsApp ? "Source: all · WhatsApp hidden" : "Source: all · WhatsApp shown"
-                    tip: library.hideWhatsApp ? "Show WhatsApp photos and videos" : "Hide WhatsApp photos and videos"
-                    onClicked: library.hideWhatsApp = !library.hideWhatsApp
+                    text: library.sourceLabel
+                    tip: "Choose which sources to show"
+                    onClicked: sourceMenu.popup(sourceButton, 0, sourceButton.height + 4)
+                    Menu {
+                        id: sourceMenu
+                        Repeater {
+                            model: library.sourceOptions
+                            delegate: MenuItem {
+                                required property var modelData
+                                text: modelData.label
+                                checkable: true
+                                checked: library.hiddenSources.indexOf(modelData.key) < 0
+                                onTriggered: library.toggleSource(modelData.key)
+                            }
+                        }
+                    }
+                }
+
+                FlatButton {
+                    id: filtersButton
+                    variant: "field"
+                    text: library.extraFilterCount ? "Filters · " + library.extraFilterCount : "Filters"
+                    checkedLook: library.extraFilterCount > 0
+                    onClicked: filtersPopup.open()
+                    FiltersPopup { id: filtersPopup; y: filtersButton.height + 4 }
                 }
 
                 FlatButton {
@@ -113,6 +122,65 @@ Item {
                         }
                     }
                 }
+
+                FlatButton {
+                    id: saveButton
+                    visible: library.isSearch && library.activeSavedSearch < 0
+                    variant: "accent"
+                    text: "Save as smart album"
+                    onClicked: savePopup.open()
+                    Popup {
+                        id: savePopup
+                        y: saveButton.height + 4
+                        x: saveButton.width - width
+                        width: 300
+                        padding: 16
+                        focus: true
+                        onOpened: { nameField.text = library.searchTags.join(" + ") || library.searchText; nameField.selectAll(); nameField.forceActiveFocus() }
+                        background: Rectangle { radius: 8; color: "#2c2c2c"; border.color: "#3d3d3d" }
+                        contentItem: ColumnLayout {
+                            spacing: 10
+                            Label { text: "Smart album name"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            TextField {
+                                id: nameField
+                                Layout.fillWidth: true
+                                onAccepted: saveIt()
+                                function saveIt() { if (library.saveSearch(text)) { savePopup.close(); page.smartAlbumHint = false } }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: "It keeps the search (" + library.statusText.replace(/^.* for /, "") + ") and updates as photos are added."
+                                font.pixelSize: 12
+                                color: Theme.textDim
+                                wrapMode: Text.WordWrap
+                            }
+                            RowLayout {
+                                Item { Layout.fillWidth: true }
+                                FlatButton { variant: "field"; text: "Cancel"; onClicked: savePopup.close() }
+                                FlatButton { variant: "accent"; text: "Save"; onClicked: nameField.saveIt() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            visible: page.smartAlbumHint
+            Layout.fillWidth: true
+            implicitHeight: 40
+            color: "#1f3a47"
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 24
+                anchors.rightMargin: 16
+                Label {
+                    Layout.fillWidth: true
+                    text: "New smart album: search for what it should hold (tags, a year, Untagged in Filters…), then choose Save as smart album."
+                    color: Theme.text
+                    elide: Text.ElideRight
+                }
+                FlatButton { text: "Dismiss"; onClicked: page.smartAlbumHint = false }
             }
         }
 
@@ -204,7 +272,7 @@ Item {
                     Label {
                         anchors.centerIn: parent
                         visible: grid.count === 0
-                        text: library.count === 0 && library.kind === "all" && !library.hideWhatsApp
+                        text: library.count === 0 && library.kind === "all" && !library.isSearch
                               ? "The library is empty. Import a dump folder with: photolib import <dump> --library " + library.libraryRoot
                               : "Nothing matches these filters."
                         color: Theme.textDim
@@ -237,8 +305,8 @@ Item {
                             font.pixelSize: 13
                             color: Theme.textStrong
                         }
-                        FlatButton { variant: "accent"; text: "Add tags"; implicitHeight: 32; enabled: false; tip: "Bulk tagging comes in milestone 3" }
-                        FlatButton { text: "Add to album"; implicitHeight: 32; enabled: false; tip: "Albums come in milestone 3" }
+                        FlatButton { variant: "accent"; text: "Add tags"; implicitHeight: 32; tip: "Add tags (T)"; onClicked: page.addTags() }
+                        FlatButton { text: "Add to album"; implicitHeight: 32; onClicked: page.addToAlbum() }
                         FlatButton { text: "Show in folder"; implicitHeight: 32; onClicked: library.showInFolder(-1) }
                         FlatButton { text: "Clear"; implicitHeight: 32; onClicked: library.clearSelection() }
                     }
@@ -304,7 +372,7 @@ Item {
                 anchors.leftMargin: 24
                 anchors.rightMargin: 24
                 spacing: 24
-                Label { text: library.count + (library.count === 1 ? " item" : " items"); font.pixelSize: 12; color: Theme.textDim }
+                Label { text: library.statusText; font.pixelSize: 12; color: Theme.textDim; elide: Text.ElideRight; Layout.maximumWidth: parent.width * 0.6 }
                 Label { text: "Library on " + library.libraryRoot; font.pixelSize: 12; color: Theme.textDim; elide: Text.ElideMiddle; Layout.fillWidth: true }
             }
         }

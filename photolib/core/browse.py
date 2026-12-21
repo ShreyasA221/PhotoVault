@@ -5,9 +5,11 @@ Qt-free so it can be tested directly; ``photolib.ui.models`` wraps it.
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import asdict, dataclass, fields, replace
+from datetime import date, datetime, timedelta
 from pathlib import PurePosixPath
 
 KINDS = ("all", "photo", "video")
@@ -30,15 +32,81 @@ _MONTHS = ("January", "February", "March", "April", "May", "June", "July",
            "August", "September", "October", "November", "December")
 
 
+SOURCES = ("Camera", "Phone", "WhatsApp", "Screenshot", "")  # "" = source not known
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 @dataclass(frozen=True)
 class BrowseFilter:
+    """What the timeline shows. Also the stored form of a saved search (smart album)."""
+
     kind: str = "all"  # all | photo | video
-    hide_whatsapp: bool = False
+    hidden_sources: tuple[str, ...] = ()  # e.g. ("WhatsApp",); "" hides files of unknown source
     sort: str = "taken_desc"
+    tags: tuple[str, ...] = ()  # all must match (AND), case-insensitive
+    text: str = ""  # matches file name, original name and original folder path
+    year: int | None = None
+    date_from: str | None = None  # YYYY-MM-DD, inclusive
+    date_to: str | None = None  # YYYY-MM-DD, inclusive
+    untagged: bool = False  # no tags apart from the automatic source tags
 
     @property
     def by_date(self) -> bool:
         return self.sort in ("taken_desc", "taken_asc")
+
+    @property
+    def is_search(self) -> bool:
+        """True when anything narrows the results (the sort order doesn't)."""
+        return replace(self, sort="taken_desc") != BrowseFilter()
+
+    def with_(self, **changes) -> BrowseFilter:
+        return replace(self, **changes)
+
+    def describe(self) -> str:
+        parts = []
+        if self.tags:
+            parts.append(" + ".join(self.tags))
+        if self.text:
+            parts.append(f"“{self.text}”")
+        if self.year:
+            parts.append(str(self.year))
+        if self.date_from or self.date_to:
+            parts.append(f"{self.date_from or '…'} to {self.date_to or '…'}")
+        if self.kind != "all":
+            parts.append("videos" if self.kind == "video" else "photos")
+        if self.untagged:
+            parts.append("untagged")
+        if self.hidden_sources:
+            parts.append("hiding " + ", ".join(s or "unknown source" for s in self.hidden_sources))
+        return " · ".join(parts)
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text: str) -> BrowseFilter:
+        """Parse a stored filter; anything invalid falls back to the default."""
+        try:
+            raw = json.loads(text)
+            known = {f.name for f in fields(cls)}
+            data = {k: v for k, v in raw.items() if k in known}
+            for key in ("tags", "hidden_sources"):
+                if key in data:
+                    data[key] = tuple(str(v) for v in data[key])
+            f = cls(**data)
+            f.validate()
+            return f
+        except (ValueError, TypeError, AttributeError):
+            return cls()
+
+    def validate(self) -> None:
+        if self.kind not in KINDS or self.sort not in SORTS:
+            raise ValueError("bad kind or sort")
+        for d in (self.date_from, self.date_to):
+            if d is not None and not _DATE_RE.match(d):
+                raise ValueError(f"bad date {d!r}")
+        if self.year is not None and not 1900 <= int(self.year) <= 2200:
+            raise ValueError("bad year")
 
 
 @dataclass(frozen=True)
@@ -71,14 +139,50 @@ class GridRow:
 _VISIBLE = "i.deleted_at IS NULL AND i.id NOT IN (SELECT paired_raw_id FROM items WHERE paired_raw_id IS NOT NULL)"
 
 
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _next_day(d: str) -> str:
+    return (date.fromisoformat(d) + timedelta(days=1)).isoformat()
+
+
 def _where(f: BrowseFilter) -> tuple[str, list]:
     clauses, args = [_VISIBLE], []
     if f.kind == "photo":
         clauses.append("i.kind IN ('photo', 'raw')")
     elif f.kind == "video":
         clauses.append("i.kind = 'video'")
-    if f.hide_whatsapp:
-        clauses.append("COALESCE(i.source, '') <> 'WhatsApp'")
+    if f.hidden_sources:
+        clauses.append(f"COALESCE(i.source, '') NOT IN ({','.join('?' * len(f.hidden_sources))})")
+        args += list(f.hidden_sources)
+    for tag in f.tags:
+        clauses.append(
+            "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id "
+            "WHERE it.item_id = i.id AND t.name = ?)"  # tags.name is COLLATE NOCASE
+        )
+        args.append(tag)
+    if f.text.strip():
+        like = _like(f.text.strip())
+        clauses.append(
+            "(i.filename LIKE ? ESCAPE '\\' OR i.original_name LIKE ? ESCAPE '\\' "
+            "OR i.original_relpath LIKE ? ESCAPE '\\')"
+        )
+        args += [like, like, like]
+    if f.year:
+        clauses.append("i.taken_at >= ? AND i.taken_at < ?")
+        args += [f"{int(f.year):04d}-01-01", f"{int(f.year) + 1:04d}-01-01"]
+    if f.date_from:
+        clauses.append("i.taken_at >= ?")
+        args.append(f.date_from)
+    if f.date_to:
+        clauses.append("i.taken_at < ?")
+        args.append(_next_day(f.date_to))
+    if f.untagged:
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id "
+            "WHERE it.item_id = i.id AND t.kind <> 'source')"
+        )
     return " AND ".join(clauses), args
 
 

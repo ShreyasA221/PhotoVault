@@ -7,6 +7,7 @@ Rectangle {
     id: root
     property string section: "timeline"
     signal navigate(string name)
+    signal openSmartAlbum(int searchId)
 
     color: Theme.chrome
     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
@@ -33,11 +34,40 @@ Rectangle {
             font.weight: Font.DemiBold
             color: Theme.textDim
         }
+        Repeater {
+            model: library.savedSearches
+            delegate: NavItem {
+                id: smart
+                required property var modelData
+                text: modelData.name
+                active: root.section === "timeline" && library.activeSavedSearch === modelData.id
+                ToolTip.visible: hovered && modelData.description !== ""
+                ToolTip.text: modelData.description
+                ToolTip.delay: 600
+                onClicked: root.openSmartAlbum(modelData.id)
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: smartMenu.popup()
+                }
+                Keys.onMenuPressed: smartMenu.popup(smart, 0, smart.height)
+                Menu {
+                    id: smartMenu
+                    MenuItem {
+                        text: "Rename…"
+                        onTriggered: { renameDialog.searchId = smart.modelData.id; renameField.text = smart.modelData.name; renameDialog.open() }
+                    }
+                    MenuItem { text: "Delete"; onTriggered: library.deleteSavedSearch(smart.modelData.id) }
+                }
+            }
+        }
         Label {
+            visible: library.savedSearches.length === 0
             Layout.leftMargin: 12
-            text: "Saved searches appear here"
+            Layout.fillWidth: true
+            text: "Search, then Save as smart album"
             font.pixelSize: 12
             color: Theme.off
+            wrapMode: Text.WordWrap
         }
 
         Item { Layout.fillHeight: true; Layout.minimumHeight: 24 }
@@ -52,40 +82,80 @@ Rectangle {
             tip: "The import screen comes in milestone 5. For now use: photolib import <dump> --library <root>"
         }
 
-        // Backup status card
-        Rectangle {
+        // Backup status card: click for the Backup page
+        AbstractButton {
+            id: backupCard
             Layout.fillWidth: true
             Layout.topMargin: 12
             implicitHeight: backupCol.implicitHeight + 24
-            radius: 8
-            color: Theme.card
-            border.color: "#333333"
+            hoverEnabled: true
+            Accessible.name: "Backup status. Open backup settings"
+            onClicked: root.navigate("backup")
+            background: Rectangle {
+                radius: 8
+                color: root.section === "backup" || backupCard.hovered ? "#2c2c2c" : Theme.card
+                border.color: backupCard.visualFocus ? Theme.accent : "#333333"
+            }
 
-            ColumnLayout {
+            contentItem: ColumnLayout {
                 id: backupCol
+                spacing: 10
                 anchors.fill: parent
                 anchors.margins: 12
-                spacing: 10
-                Label { text: "Backup"; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textStrong }
+                RowLayout {
+                    Label { Layout.fillWidth: true; text: "Backup"; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textStrong }
+                    Label { visible: backup.busy; text: Math.round(backup.progress * 100) + "%"; font.pixelSize: 12; color: Theme.accent }
+                }
                 Repeater {
-                    model: library.backupDrives
+                    model: backup.drives
                     delegate: RowLayout {
                         required property var modelData
                         spacing: 8
-                        Rectangle { width: 8; height: 8; radius: 4; color: modelData.lastSync ? Theme.good : Theme.off }
-                        Label { Layout.fillWidth: true; text: modelData.label; font.pixelSize: 12 }
-                        Label { text: modelData.lastSync ? "Synced " + modelData.lastSync.slice(0, 10) : "Never synced"; font.pixelSize: 12; color: Theme.textDim }
+                        Rectangle {
+                            width: 8; height: 8; radius: 4
+                            color: modelData.stale ? Theme.warn : modelData.connected ? Theme.good : Theme.off
+                        }
+                        Label { Layout.fillWidth: true; text: modelData.label; font.pixelSize: 12; elide: Text.ElideRight }
+                        Label {
+                            text: modelData.lastSync === "Never synced" ? "Never synced" : "Synced " + modelData.lastSync.toLowerCase()
+                            font.pixelSize: 12
+                            color: modelData.stale ? Theme.warn : Theme.textDim
+                        }
                     }
                 }
                 Label {
-                    visible: library.backupDrives.length === 0
+                    visible: backup.drives.length === 0
                     Layout.fillWidth: true
                     text: "No backup drives set up yet"
                     font.pixelSize: 12
                     color: Theme.textDim
                     wrapMode: Text.WordWrap
                 }
+                Label {
+                    visible: backup.anyStale && backup.drives.length > 0
+                    Layout.fillWidth: true
+                    text: "A drive is out of date (never synced, or over 60 days). Plug it in and sync."
+                    font.pixelSize: 11
+                    color: Theme.warn
+                    wrapMode: Text.WordWrap
+                }
             }
         }
+    }
+
+    Dialog {
+        id: renameDialog
+        property int searchId: -1
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.6) }
+        topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+        background: Rectangle { color: Theme.field; radius: 8; border.color: "#3d3d3d" }
+        title: "Rename smart album"
+        standardButtons: Dialog.Cancel | Dialog.Ok
+        onOpened: { renameField.selectAll(); renameField.forceActiveFocus() }
+        TextField { id: renameField; width: 300; onAccepted: renameDialog.accept() }
+        onAccepted: library.renameSavedSearch(searchId, renameField.text)
     }
 }

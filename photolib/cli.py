@@ -4,6 +4,11 @@
     python -m photolib.cli import <dump> --library <root> [--yes]
     python -m photolib.cli undo <import_id> --library <root>
     python -m photolib.cli imports --library <root>             list past imports
+
+    python -m photolib.cli backup add <drive or folder> --library <root> [--label NAME]
+    python -m photolib.cli backup status --library <root>
+    python -m photolib.cli backup sync --library <root> [--drive NAME] [--no-offload]
+    python -m photolib.cli backup verify --library <root> [--drive NAME]
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+from photolib.core import backup
 from photolib.core.config import ImportConfig
 from photolib.core.db import Library
 from photolib.core.importer import (
@@ -52,6 +58,20 @@ def _parser() -> argparse.ArgumentParser:
     ls = sub.add_parser("imports", help="list imports")
     ls.add_argument("--library", type=Path, required=True)
     common(ls)
+
+    b = sub.add_parser("backup", help="backup drives: add, status, sync, verify")
+    bsub = b.add_subparsers(dest="action", required=True)
+    ba = bsub.add_parser("add", help="make a drive (or a folder on it) a backup target")
+    ba.add_argument("location", type=Path)
+    ba.add_argument("--label")
+    bsub.add_parser("status", help="known drives, last sync, which are plugged in")
+    bs = bsub.add_parser("sync", help="copy what is missing to every plugged-in drive, verify each copy")
+    bs.add_argument("--drive", help="only this drive (its name)")
+    bs.add_argument("--no-offload", action="store_true", help="keep videos on the laptop")
+    bv = bsub.add_parser("verify", help="re-hash every file on the plugged-in drives")
+    bv.add_argument("--drive", help="only this drive (its name)")
+    for sp in (ba, bsub.choices["status"], bs, bv):
+        sp.add_argument("--library", type=Path, required=True)
     return p
 
 
@@ -149,6 +169,90 @@ def _cmd_imports(args: argparse.Namespace) -> int:
         return 0
 
 
+def _pick_drives(lib: Library, name: str | None) -> list[backup.ConnectedDrive]:
+    drives = backup.find_connected(lib)
+    if name:
+        drives = [d for d in drives if d.target.label.casefold() == name.casefold()]
+    if not drives:
+        print("No backup drive is plugged in." if not name else f"Drive {name!r} is not plugged in.")
+    return drives
+
+
+def _cmd_backup(args: argparse.Namespace) -> int:
+    with _open(args.library) as lib:
+        if args.action == "add":
+            try:
+                t = backup.add_target(lib, args.location, args.label)
+            except (backup.BackupError, OSError) as exc:
+                print(f"ERROR {exc}")
+                return 1
+            print(f"{t.label} is a backup drive (id {t.uuid}).")
+            return 0
+        if args.action == "status":
+            status = backup.drive_status(lib, backup.find_connected(lib))
+            if not status:
+                print("No backup drives yet. Add one with: backup add <drive>")
+            for d in status:
+                where = f"plugged in at {d['path']}" if d["connected"] else "not plugged in"
+                warn = "  (over 60 days: sync soon)" if d["stale"] else ""
+                print(f"{d['label']}: {where}; last sync {d['lastSync']}{warn}; "
+                      f"{d['copies']} of {d['total']} items verified")
+            return 0
+        drives = _pick_drives(lib, args.drive)
+        if not drives:
+            return 1
+        code = 0
+        stop = {"requested": False}
+
+        def on_ctrl_c(signum: int, frame: object) -> None:
+            if stop["requested"]:
+                raise KeyboardInterrupt
+            stop["requested"] = True
+            print("\nStopping after the current file...", flush=True)
+
+        previous = signal.signal(signal.SIGINT, on_ctrl_c)
+        try:
+            for d in drives:
+                if args.action == "sync":
+                    print(f"Syncing {d.target.label} ({d.archive})...")
+                    others = [o for o in backup.find_connected(lib) if o.target.id != d.target.id]
+                    try:
+                        r = backup.sync(lib, d, other_drives=others, offload=not args.no_offload,
+                                        should_stop=lambda: stop["requested"], progress=_Progress())
+                    except backup.NotEnoughSpace as exc:
+                        print(f"ERROR {exc}")
+                        code = 1
+                        continue
+                    print()
+                    print(f"  copied {r.copied} ({backup.human_size(r.bytes_copied)}), already there {r.adopted}, "
+                          f"moved to _Removed {r.removed}, videos moved off the laptop {r.offloaded}"
+                          + ("  [stopped; run again to continue]" if r.stopped else ""))
+                    for line in r.failed + r.unavailable:
+                        print(f"  ERROR {line}")
+                    code |= bool(r.failed or r.stopped)
+                else:
+                    print(f"Verifying {d.target.label} ({d.archive})...")
+                    v = backup.verify(lib, d, should_stop=lambda: stop["requested"], progress=_Progress())
+                    print()
+                    print(f"  {v.ok} good, {len(v.missing)} missing, {len(v.damaged)} damaged"
+                          + ("  [stopped]" if v.stopped else ""))
+                    for rel in v.missing:
+                        print(f"  MISSING {rel}")
+                    for rel in v.damaged:
+                        print(f"  DAMAGED {rel}")
+                    if v.missing or v.damaged:
+                        print("  Run backup sync to copy them again.")
+                        code = 1
+                if stop["requested"]:
+                    break
+        except KeyboardInterrupt:
+            print("\nStopped.")
+            return 130
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        return code
+
+
 class _open:
     def __init__(self, root: Path) -> None:
         self.lib = Library.open(root)
@@ -173,7 +277,8 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "dump", None) is not None and not args.dump.is_dir():
         print(f"Not a folder: {args.dump}", file=sys.stderr)
         return 2
-    handlers = {"scan": _cmd_scan, "import": _cmd_import, "undo": _cmd_undo, "imports": _cmd_imports}
+    handlers = {"scan": _cmd_scan, "import": _cmd_import, "undo": _cmd_undo, "imports": _cmd_imports,
+                "backup": _cmd_backup}
     return handlers[args.command](args)
 
 

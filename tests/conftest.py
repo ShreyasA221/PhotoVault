@@ -116,3 +116,15 @@ def build_sample_dump(dump: Path) -> None:
 def sample_dump(dump: Path) -> Path:
     build_sample_dump(dump)
     return dump
+
+
+@pytest.fixture
+def imported(sample_dump: Path, library_root: Path, cfg: ImportConfig):
+    """A library with the sample dump imported."""
+    from photolib.core.db import Library
+    from photolib.core.importer import execute_plan, plan_import
+
+    lib = Library.open(library_root)
+    execute_plan(plan_import(sample_dump, lib, cfg), lib, cfg)
+    yield lib
+    lib.close()
