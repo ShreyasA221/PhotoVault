@@ -37,12 +37,15 @@ def create_engine(controller, backup_controller=None, import_controller=None, ap
 
     engine = QQmlApplicationEngine()
     engine._pool = install_providers(  # keep the pool alive with the engine
-        engine, lambda item_id: controller.media_index.get(item_id), controller.library.root
+        engine, controller.media, controller.library.root
     )
-    # Thumbnails of the timeline's first photos (newest) go into memory now, in the background
-    thumbs_dir = controller.library.root / APP_DIR / "thumbs"
-    engine._pool.memory.preload(
-        (sha1, thumb_path(thumbs_dir, sha1)) for _path, sha1, _kind in list(controller.media_index.values()))
+    # Thumbnails of the newest photos go into memory now, and the ones never made are made,
+    # both in the background (a drive copy's cache is read only: nothing is made there)
+    app_dir = controller.library.root / APP_DIR
+    everything = controller.all_media()
+    engine._pool.memory.preload((sha1, thumb_path(app_dir / "thumbs", sha1)) for _path, sha1, _kind in everything)
+    if not controller.library.is_backup_copy:
+        engine._pool.warm(everything, app_dir)
     engine._library = controller  # bindings read it: it must outlive the QML (see dispose_engine)
     engine._backup = backup_controller or BackupController(controller)
     engine._importer = import_controller or ImportController(controller)

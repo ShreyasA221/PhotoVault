@@ -55,6 +55,7 @@ class ImportController(QObject):
     finished = Signal()  # an import ended (done or paused): ``result`` holds the numbers for the dialog
 
     _scanStage = Signal(str)
+    _scanProgress = Signal(int, int)        # done, total (0 = still counting)
     _scanned = Signal(object, str)          # plan or None, error
     _moveProgress = Signal(int, int, str)
     _moved = Signal(object, str)            # ImportResult or None, error
@@ -89,6 +90,7 @@ class ImportController(QObject):
         self._thumb_stop = threading.Event()
 
         self._scanStage.connect(self._on_stage)
+        self._scanProgress.connect(self._on_scan_progress)
         self._scanned.connect(self._on_scanned)
         self._moveProgress.connect(self._on_progress)
         self._moved.connect(self._on_moved)
@@ -174,6 +176,10 @@ class ImportController(QObject):
     progress = Property(float, _get_progress, notify=progressChanged)
 
     def _get_progress_text(self) -> str:
+        if self._step == "scanning":
+            if self._total:
+                return f"{self._done:,} of {self._total:,} files"
+            return f"{self._counts['found']:,} photos and videos found so far" if self._phase == 0 else ""
         if self._step != "moving" or not self._total:
             return ""
         return f"{self._done:,} of {self._total:,}  ·  {self._current}"
@@ -230,7 +236,7 @@ class ImportController(QObject):
         elif chk.ok:
             check_ok = True
             check_text = (f"Count check passed: all {found:,} files are accounted for "
-                          f"({imported:,} in the library + {duplicates:,} duplicates + {left:,} in the dump).")
+                          f"({imported:,} in the library + {duplicates:,} duplicates + {left:,} still in the Inbox).")
         else:
             check_ok = False
             check_text = ("Count check found problems (listed below). Nothing was deleted; "
@@ -262,7 +268,7 @@ class ImportController(QObject):
             return
         dump = self._lib.dump_dir
         if not dump.is_dir():
-            self._message = f"The dump folder {dump} does not exist. Create it, or choose another in Settings."
+            self._message = f"The Inbox folder {dump} does not exist. Create it, or choose another in Settings."
             self.stepChanged.emit()
             return
         if self._plan_dump != dump:
@@ -273,13 +279,22 @@ class ImportController(QObject):
         self._stage = "Starting"
         self._phase = 0
         self._counts = {"found": 0, "imported": 0, "duplicates": 0, "problems": 0}
+        self._done, self._total = 0, 0
         self._set_step("scanning")
         root, cfg = self._lib.root, self._cfg
+        last = [0.0]
+
+        def progress(done: int, total: int) -> None:
+            # at most ~10 updates a second, plus the first and the last of each step
+            now = time.monotonic()
+            if done in (0, total) or now - last[0] >= 0.1:
+                last[0] = now
+                self._scanProgress.emit(done, total)
 
         def run() -> None:
             lib = Library.open(root)
             try:
-                plan = plan_import(dump, lib, cfg, stage=self._scanStage.emit)
+                plan = plan_import(dump, lib, cfg, stage=self._scanStage.emit, progress=progress)
                 self._scanned.emit(plan, "")
             except Exception as exc:  # noqa: BLE001 - shown to the user
                 self._scanned.emit(None, str(exc))
@@ -293,8 +308,17 @@ class ImportController(QObject):
         if self._worker:
             self._worker.join(timeout)
 
+    def _on_scan_progress(self, done: int, total: int) -> None:
+        if self._step != "scanning":
+            return
+        if self._phase == 0:  # still looking through the folder: the count so far
+            self._counts["found"] = done
+        self._done, self._total = done, total
+        self.progressChanged.emit()
+
     def _on_stage(self, text: str) -> None:
         self._stage = text
+        self._done, self._total = 0, 0
         for prefix, phase in _STAGE_PHASE:
             if text.startswith(prefix):
                 self._phase = phase
@@ -309,7 +333,7 @@ class ImportController(QObject):
         self._counts["found"] = len(plan.items) + len(plan.duplicates)
         self._phase = -1
         if not plan.items and not plan.duplicates:
-            self._message = "Nothing to import: the dump folder has no photos or videos."
+            self._message = "Nothing to import: the Inbox has no photos or videos."
             self._plan = None
             self._set_step("start")
             return
@@ -549,14 +573,14 @@ class ImportController(QObject):
         root = self._lib.root
         self._message = ""
         self._phase = -1
-        self._stage = f"Moving the files of import {import_id} back to the dump"
+        self._stage = f"Moving the files of import {import_id} back to the Inbox"
         self._set_step("moving")
 
         def run() -> None:
             lib = Library.open(root)
             try:
                 r = undo_import(lib, import_id)
-                text = f"Import {import_id}: moved {r.restored:,} files back to the dump."
+                text = f"Import {import_id}: moved {r.restored:,} files back to the Inbox."
                 if r.errors:
                     text += f" {len(r.errors)} could not be moved: " + "; ".join(r.errors[:3])
                 self._undone.emit(text)

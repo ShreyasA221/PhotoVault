@@ -355,3 +355,38 @@ def test_long_and_unicode_paths(dump: Path, lib: Library, cfg: ImportConfig) -> 
     assert (lib.root / "Photos/2020/2020-01/20200101_101010.jpg").exists()
     undo_import(lib, result.import_id)
     assert snapshot(dump) == before
+
+
+def test_scan_reports_how_far_it_has_got(sample_dump: Path, library_root: Path, cfg: ImportConfig) -> None:
+    lib = Library.open(library_root)
+    try:
+        events: list[tuple[str, int, int]] = []
+        stage = [""]
+
+        def on_stage(text: str) -> None:
+            stage[0] = text
+
+        plan_import(sample_dump, lib, cfg, stage=on_stage,
+                    progress=lambda done, total: events.append((stage[0], done, total)))
+        reading = [e for e in events if e[0].startswith("Reading dates")]
+        assert reading[-1][1] == reading[-1][2] > 0  # ends at "all of them"
+        assert all(d <= t for _s, d, t in reading)
+        looking = [e for e in events if e[0].startswith("Looking")]
+        assert looking and looking[-1][2] == 0 and looking[-1][1] == reading[-1][2]  # the count found
+        dupes = [e for e in events if e[0].startswith("Finding") and e[2]]
+        assert dupes and dupes[-1][1] == dupes[-1][2]  # hashed every candidate
+    finally:
+        lib.close()
+
+
+def test_opening_a_library_makes_its_inbox(tmp_path: Path) -> None:
+    root = tmp_path / "PhotosLibrary" / "Home"
+    Library.open(root).close()
+    assert (root / "Inbox").is_dir()
+    other = tmp_path / "elsewhere"
+    lib = Library.open(root)
+    lib.set_setting("dump_path", str(other))
+    lib.close()
+    (root / "Inbox").rmdir()
+    Library.open(root).close()  # an Inbox chosen in Settings: no Inbox folder is made
+    assert not (root / "Inbox").exists() and not other.exists()

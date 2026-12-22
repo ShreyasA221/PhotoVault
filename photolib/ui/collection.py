@@ -140,5 +140,5 @@ class Collection:
         if folder.exists():
             raise ValueError(f"There is already a folder called {folder.name} here.")
         folder.mkdir(parents=True)
-        Library.open(folder).close()  # Photos\, .photoapp\ and the database; moves nothing
+        Library.open(folder).close()  # Photos\, Inbox\, .photoapp\ and the database; moves nothing
         return folder

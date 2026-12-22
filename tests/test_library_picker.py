@@ -49,6 +49,7 @@ def test_new_libraries_are_folders_in_the_collection(qapp, tmp_path: Path, store
     assert [r["name"] for r in picker.libraries] == ["Home", "Prajakta Mobile"]
     for name in ("Home", "Prajakta Mobile"):
         assert (col / name / ".photoapp" / "library.db").is_file() and (col / name / "Photos").is_dir()
+        assert (col / name / "Inbox").is_dir()  # ready for the first folders to import
     assert "already" in picker.create("home")  # Windows names ignore case
     assert picker.create("a/b") != "" and picker.create("") != "" and picker.create(".x") != ""
     assert check_name("CON") != "" and check_name("Trip 2024") == ""

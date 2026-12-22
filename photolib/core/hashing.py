@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable
 from pathlib import Path
 
 _BUF = 1 << 20
@@ -20,9 +21,22 @@ def sha1_file(path: Path | str) -> str:
 
 
 def hash_files(
-    paths: list[Path], *, workers: int | None = None, parallel_threshold: int = 200
+    paths: list[Path], *, workers: int | None = None, parallel_threshold: int = 200,
+    tick: Callable[[int, int], None] | None = None,
 ) -> dict[Path, str]:
-    if len(paths) < parallel_threshold:
-        return {p: sha1_file(p) for p in paths}
+    """SHA-1 of every file. ``tick(done, total)`` hears how far it has got."""
+    out: dict[Path, str] = {}
+    total = len(paths)
+    if total < parallel_threshold:
+        results = map(sha1_file, paths)
+        for p, h in zip(paths, results):
+            out[p] = h
+            if tick:
+                tick(len(out), total)
+        return out
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        return dict(zip(paths, pool.map(sha1_file, paths, chunksize=8)))
+        for p, h in zip(paths, pool.map(sha1_file, paths, chunksize=4)):
+            out[p] = h
+            if tick:
+                tick(len(out), total)
+    return out

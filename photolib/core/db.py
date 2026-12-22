@@ -218,6 +218,11 @@ class Library:
             conn.commit()
         if backup_copy:
             conn.execute("PRAGMA query_only=ON")  # every write through this connection fails
+        else:
+            lib = cls(root, conn)
+            if lib.dump_dir == root / DUMP_DIR:  # the default Inbox (a folder chosen in Settings is left alone)
+                (root / DUMP_DIR).mkdir(exist_ok=True)
+            return lib
         return cls(root, conn)
 
     def setting(self, key: str, default: str | None = None) -> str | None:

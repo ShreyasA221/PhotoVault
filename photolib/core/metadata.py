@@ -14,6 +14,7 @@ import shutil
 import struct
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -199,7 +200,8 @@ def find_exiftool(cfg: ImportConfig) -> Path | None:
     return Path(found) if found else None
 
 
-def _read_exiftool(requests: list[MetaRequest], exe: Path, tz: tzinfo | None) -> dict[Path, Meta]:
+def _read_exiftool(requests: list[MetaRequest], exe: Path, tz: tzinfo | None,
+                   tick: Callable[[int, int], None] | None = None) -> dict[Path, Meta]:
     import exiftool
 
     tags = [
@@ -210,8 +212,10 @@ def _read_exiftool(requests: list[MetaRequest], exe: Path, tz: tzinfo | None) ->
     ]
     out: dict[Path, Meta] = {}
     with exiftool.ExifToolHelper(executable=str(exe), common_args=["-G", "-n"]) as et:
-        for i in range(0, len(requests), 200):
-            chunk = requests[i : i + 200]
+        for i in range(0, len(requests), 50):  # small batches, so progress moves steadily
+            if tick:
+                tick(i, len(requests))
+            chunk = requests[i : i + 50]
             rows = et.get_tags([str(long_path(p)) for p, _, _ in chunk], tags)
             for (path, kind, sidecar), row in zip(chunk, rows):
                 make = row.get("EXIF:Make") or row.get("QuickTime:Make")
@@ -243,17 +247,31 @@ def _read_exiftool(requests: list[MetaRequest], exe: Path, tz: tzinfo | None) ->
                     height=int(height) if height else None,
                     duration=float(duration) if duration else None,
                 )
+    if tick:
+        tick(len(requests), len(requests))
     return out
 
 
 # ------------------------------------------------------------ entry point
 
 
-def read_metadata(requests: list[MetaRequest], cfg: ImportConfig) -> dict[Path, Meta]:
+def read_metadata(requests: list[MetaRequest], cfg: ImportConfig,
+                  tick: Callable[[int, int], None] | None = None) -> dict[Path, Meta]:
+    """Dates, camera and size of every file. ``tick(done, total)`` hears how far it has got."""
     if exe := find_exiftool(cfg):
-        return _read_exiftool(requests, exe, cfg.local_tz)
-    if len(requests) < cfg.parallel_threshold:
-        return {r[0]: _read_builtin(r, cfg.local_tz) for r in requests}
+        return _read_exiftool(requests, exe, cfg.local_tz, tick)
+    total = len(requests)
+    out: dict[Path, Meta] = {}
+    if total < cfg.parallel_threshold:
+        for r in requests:
+            out[r[0]] = _read_builtin(r, cfg.local_tz)
+            if tick:
+                tick(len(out), total)
+        return out
     with ProcessPoolExecutor(max_workers=cfg.workers) as pool:
         metas = pool.map(_read_builtin_star, [(r, cfg.local_tz) for r in requests], chunksize=16)
-        return {r[0]: m for r, m in zip(requests, metas)}
+        for r, m in zip(requests, metas):
+            out[r[0]] = m
+            if tick:
+                tick(len(out), total)
+    return out

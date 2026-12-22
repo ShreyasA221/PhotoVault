@@ -411,7 +411,7 @@ Item {
                         anchors.centerIn: parent
                         visible: grid.count === 0
                         text: library.count === 0 && library.kind === "all" && !library.isSearch
-                              ? "The library is empty. Import a dump folder with: photolib import <dump> --library " + library.libraryRoot
+                              ? "The library is empty. Drop folders into the Inbox and choose Import from Inbox, or run: photolib import <folder> --library " + library.libraryRoot
                               : "Nothing matches these filters."
                         color: Theme.textDim
                         wrapMode: Text.WordWrap

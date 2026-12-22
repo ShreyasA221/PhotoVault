@@ -177,6 +177,40 @@ def test_image_providers(controller: LibraryController) -> None:
     assert not full.render(lookup(item_id), QSize(-1, -1)).isNull()
 
 
+
+def test_thumbnails_of_photos_outside_the_current_view(controller: LibraryController) -> None:
+    """Album covers and the print queue show photos the timeline isn't showing right now."""
+    photo_id = next(controller.itemIdAt(i) for i in range(controller.count) if controller.details(i)["kind"] == "photo")
+    controller.kind = "video"  # the timeline now shows videos only
+    assert photo_id not in controller.media_index
+    media = controller.media(photo_id)
+    assert media is not None and media[0].is_file() and media[2] == "photo"
+    img = ThumbProvider(controller.media, controller.library.root, None).render(media, QSize(320, 320))
+    assert not img.isNull()
+    assert controller.media(999_999) is None
+
+
+def test_missing_thumbnails_are_made_in_the_background(controller: LibraryController) -> None:
+    import shutil
+
+    from photolib.ui.image_provider import ThumbMemory, ThumbWarmer
+
+    app_dir = controller.library.root / ".photoapp"
+    shutil.rmtree(app_dir / "thumbs", ignore_errors=True)
+    everything = controller.all_media()
+    assert len(everything) >= controller.count  # not just what the timeline shows
+    memory = ThumbMemory()
+    warmer = ThumbWarmer(everything, app_dir, memory).start()
+    warmer.thread.join(60)
+    photos = [m for m in everything if m[2] != "video"]
+    assert all((app_dir / "thumbs" / sha1[:2] / f"{sha1}_320.jpg").is_file() for _p, sha1, _k in photos)
+    assert len(memory) >= len(photos)
+    # a second run finds them all made and makes nothing
+    again = ThumbWarmer(everything, app_dir).start()
+    again.thread.join(60)
+    assert again.made == 0
+
+
 def _load(controller: LibraryController, roots: list[Path] | None = None):
     backup_c = BackupController(controller, roots=lambda: list(roots or []), poll_ms=0)
     engine = create_engine(controller, backup_c)

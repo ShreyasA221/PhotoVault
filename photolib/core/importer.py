@@ -127,7 +127,8 @@ def _merge_tags(into: list[str], extra: list[str]) -> None:
 
 
 def _find_duplicates(
-    items: list[PlannedItem], lib: Library | None, cfg: ImportConfig
+    items: list[PlannedItem], lib: Library | None, cfg: ImportConfig,
+    tick: Callable[[int, int], None] | None = None,
 ) -> tuple[list[PlannedItem], list[PlannedDuplicate]]:
     """Group by size, then SHA-1; against the dump itself and the library."""
     lib_sizes: set[int] = set()
@@ -139,6 +140,7 @@ def _find_duplicates(
         [i.file.path for i in candidates],
         workers=cfg.workers,
         parallel_threshold=cfg.parallel_threshold,
+        tick=tick,
     )
     for i in candidates:
         i.sha1 = hashes[i.file.path]
@@ -268,19 +270,25 @@ def _assign_names(items: list[PlannedItem], lib: Library | None) -> None:
 
 
 def plan_import(
-    dump: Path, lib: Library | None, cfg: ImportConfig, *, stage: Callable[[str], None] | None = None
+    dump: Path, lib: Library | None, cfg: ImportConfig, *, stage: Callable[[str], None] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> ImportPlan:
-    """Work out everything an import would do. Reads only. ``stage`` hears what it is doing."""
+    """Work out everything an import would do. Reads only.
+
+    ``stage`` hears what it is doing; ``progress(done, total)`` how far that step has got
+    (total 0 while the folder is still being looked through and the total isn't known yet).
+    """
     say = stage or (lambda _text: None)
+    tick = progress or (lambda _done, _total: None)
     say("Looking through the folder")
-    scanned = scan(dump)
+    scanned = scan(dump, found=lambda n: tick(n, 0))
     dump = fileops.plain_path(fileops.long_path(dump))
     ignore = lib.tag_ignore() if lib else cfg.tag_ignore
     rules = lib.tag_rules() if lib else {}  # folder-name rules: "Diwali pics" -> "Diwali"
 
     say(f"Reading dates of {len(scanned.files):,} files")
     metas = read_metadata(
-        [(f.path, f.kind, scanned.sidecars.get(f.path)) for f in scanned.files], cfg
+        [(f.path, f.kind, scanned.sidecars.get(f.path)) for f in scanned.files], cfg, tick
     )
     items: list[PlannedItem] = []
     for f in scanned.files:
@@ -297,7 +305,8 @@ def plan_import(
         )
 
     say("Finding duplicates")
-    items, duplicates = _find_duplicates(items, lib, cfg)
+    tick(0, 0)
+    items, duplicates = _find_duplicates(items, lib, cfg, tick)
     say("Sorting into months")
     _pair_raws(items)
     _assign_names(items, lib)

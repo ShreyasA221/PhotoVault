@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -43,7 +44,8 @@ def _in_m4root_non_clip(rel_dirs: tuple[str, ...]) -> bool:
     return after[:1] != ["clip"]
 
 
-def scan(dump: Path) -> ScanResult:
+def scan(dump: Path, found: Callable[[int], None] | None = None) -> ScanResult:
+    """Every file under ``dump``, sorted out. ``found(n)`` hears the count of photos and videos so far."""
     dump = plain_path(long_path(dump))
     result = ScanResult()
     xmls: list[tuple[Path, tuple[str, ...]]] = []
@@ -82,9 +84,13 @@ def scan(dump: Path) -> ScanResult:
                 kind=kind,
             )
             result.files.append(f)
+            if found and len(result.files) % 100 == 0:
+                found(len(result.files))
             files_by_dir.setdefault(rel_dirs, {})[name.casefold()] = f
 
     walk(dump, ())
+    if found:
+        found(len(result.files))
 
     for xml, rel_dirs in xmls:
         video = None

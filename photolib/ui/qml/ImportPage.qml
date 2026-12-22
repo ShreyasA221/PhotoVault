@@ -24,7 +24,7 @@ Item {
 
     FolderDialog {
         id: dumpDialog
-        title: "Choose the dump folder"
+        title: "Choose the Inbox folder"
         onAccepted: page.dumpError = importer.setDumpPath(selectedFolder.toString())
     }
 
@@ -69,7 +69,7 @@ Item {
                         spacing: 6
                         Label {
                             text: importer.step === "review" ? "Review before moving"
-                                : importer.step === "scanning" ? "Scanning the dump folder"
+                                : importer.step === "scanning" ? "Scanning the Inbox"
                                 : importer.step === "moving" ? "Moving files"
                                 : importer.step === "done" ? "Import finished" : "Import from Inbox"
                             font.pixelSize: 28
@@ -81,7 +81,7 @@ Item {
                             text: importer.step === "review" ? "Nothing has moved yet. Check the dates and tags, then move the files into your library."
                                 : importer.step === "moving" ? "You can pause at any time; scanning again picks up where it stopped."
                                 : importer.step === "done" ? "The photos are in the timeline now; their thumbnails are being made in the background."
-                                : "Drop folders into the dump folder, then scan. Nothing moves until you approve the review."
+                                : "Drop folders into the Inbox, then scan. Nothing moves until you approve the review."
                             color: Theme.textMuted
                             wrapMode: Text.WordWrap
                         }
@@ -168,7 +168,7 @@ Item {
                             visible: importer.step === "start"
                             variant: "field"
                             text: "Change…"
-                            tip: "Choose another dump folder"
+                            tip: "Choose another Inbox folder"
                             onClicked: dumpDialog.open()
                         }
                         FlatButton {
@@ -194,11 +194,25 @@ Item {
                 }
 
                 // ------------------------------------------------ scanning
-                RowLayout {
+                ColumnLayout {
+                    objectName: "scanProgress"
                     visible: importer.step === "scanning"
-                    spacing: 12
-                    BusyIndicator { running: importer.step === "scanning"; implicitWidth: 32; implicitHeight: 32 }
-                    Label { text: importer.stage + "…"; color: Theme.textMuted }
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 760
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { Layout.fillWidth: true; text: importer.stage + "…"; font.weight: Font.DemiBold }
+                        Label {
+                            visible: importer.progress > 0
+                            text: Math.floor(importer.progress * 100) + "%"
+                            color: Theme.accent
+                        }
+                    }
+                    // a real bar while reading dates and checking duplicates; it only moves back and
+                    // forth while the folder is still being counted
+                    ProgressBar { Layout.fillWidth: true; value: importer.progress; indeterminate: importer.phase === 0 || importer.progress === 0 }
+                    Label { text: importer.progressText; visible: text !== ""; font.pixelSize: 12; color: Theme.textDim }
                 }
 
                 // ------------------------------------------------ review: summary cards
@@ -210,7 +224,7 @@ Item {
                     rowSpacing: 12
                     Repeater {
                         model: [
-                            { value: page.s.found, text: "files found in the dump", color: Theme.text },
+                            { value: page.s.found, text: "files found in the Inbox", color: Theme.text },
                             { value: page.s.toMove, text: "will move into " + page.n(page.s.months) + (page.s.months === 1 ? " month" : " months"), color: Theme.accent },
                             { value: page.s.duplicates, text: "exact duplicates, set aside", color: Theme.text },
                             { value: page.s.lowConfidence, text: "dates guessed from file time", color: page.s.lowConfidence ? Theme.warn : Theme.text },
@@ -586,7 +600,7 @@ Item {
                                 FlatButton {
                                     visible: modelData.canUndo
                                     text: "Undo…"
-                                    tip: "Move this import's files back to the dump"
+                                    tip: "Move this import's files back to the Inbox"
                                     onClicked: { undoConfirm.importId = modelData.id; undoConfirm.files = modelData.files; undoConfirm.open() }
                                 }
                             }
@@ -614,7 +628,7 @@ Item {
         Label {
             width: undoConfirm.availableWidth
             wrapMode: Text.WordWrap
-            text: "Its " + page.n(undoConfirm.files) + " files move back to the dump folder they came from, and leave the library. "
+            text: "Its " + page.n(undoConfirm.files) + " files move back to the Inbox folder they came from, and leave the library. "
                   + "Videos that are only on the backup drives cannot move back."
         }
         onAccepted: importer.undoImport(importId)
@@ -680,7 +694,7 @@ Item {
                         return c.found > 0 ? page.n(c.found) + " found" : importer.stage
                     var parts = [page.n(c.found) + " found", page.n(c.imported) + " imported",
                                  page.n(c.duplicates) + " duplicates set aside"]
-                    if (c.problems > 0) parts.push(page.n(c.problems) + " left in the dump")
+                    if (c.problems > 0) parts.push(page.n(c.problems) + " left in the Inbox")
                     return parts.join("  ·  ")
                 }
             }
@@ -715,7 +729,7 @@ Item {
                         { label: "Imported into the library", value: resultDialog.r.imported,
                           note: (resultDialog.r.photos || 0) + " photos, " + (resultDialog.r.videos || 0) + " videos" },
                         { label: "Duplicates set aside", value: resultDialog.r.duplicates, note: "in Inbox\\Duplicates" },
-                        { label: "Left in the dump", value: resultDialog.r.left, warn: resultDialog.r.left > 0 && !resultDialog.r.paused },
+                        { label: "Left in the Inbox", value: resultDialog.r.left, warn: resultDialog.r.left > 0 && !resultDialog.r.paused },
                         { label: "Skipped (not photos or videos)", value: resultDialog.r.skipped },
                         { label: "Undated (in Library\\Undated)", value: resultDialog.r.undated },
                         { label: "Dates with low confidence", value: resultDialog.r.lowConfidence }
@@ -757,7 +771,7 @@ Item {
                 visible: resultDialog.r.paused === true
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "The rest is still in the dump. Press Scan to continue; it joins the same import."
+                text: "The rest is still in the Inbox. Press Scan to continue; it joins the same import."
                 color: Theme.textMuted
             }
             ColumnLayout {

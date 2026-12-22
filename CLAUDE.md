@@ -113,7 +113,7 @@ A library folder that contains `.backup\` is a backup copy: the app opens it **v
 6. **Detect the camera clock offset** (nice-to-have): compare camera vs. phone timestamps within the same source folder, and suggest a shift per folder.
 7. **Dry-run report:** totals, files per month, duplicates, undated files, low-confidence dates, proposed tags with counts, merge suggestions.
 8. **Move** after approval: write the undo log, verify each file, insert into the DB. Make it resumable: an interrupted import continues where it stopped.
-9. Generate thumbnails in the background after the move, so the app is usable immediately.
+9. Generate thumbnails in the background after the move, so the app is usable immediately. On every start the app also makes any thumbnails still missing (newest first, a few threads), so an interrupted warm-up finishes by itself.
 
 Use worker processes (`multiprocessing` / `concurrent.futures.ProcessPoolExecutor`) for hashing and metadata. Expect the first full import to take 1 to 3 hours: show progress and allow pause and resume.
 

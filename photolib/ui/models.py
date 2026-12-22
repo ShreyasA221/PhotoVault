@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
@@ -28,6 +29,7 @@ from PySide6.QtCore import (
 
 from photolib.core import browse, printing, saved, stats, tagging
 from photolib.core.browse import BrowseFilter, GridItem, GridRow
+from photolib.core.config import APP_DIR, DB_NAME
 from photolib.core.db import Library
 from photolib.core.fileops import long_path
 
@@ -257,6 +259,8 @@ class LibraryController(QObject):
         self._collapsed_kinds = set(self._load_list("collapsed_album_kinds"))
         # id -> (absolute path, sha1, kind), read by the image provider threads
         self.media_index: dict[int, tuple[Path, str, str]] = {}
+        # photos shown outside the timeline's current view (album covers, the print queue)
+        self._media_extra: dict[int, tuple[Path, str, str]] = {}
         self.reload()
         self._reload_tags()
 
@@ -265,6 +269,40 @@ class LibraryController(QObject):
     @property
     def library(self) -> Library:
         return self._lib
+
+    def media(self, item_id: int) -> tuple[Path, str, str] | None:
+        """(path, sha1, kind) of any item, for the image providers (called on their threads).
+
+        The timeline's own items are in ``media_index``. Album covers and the print queue also
+        show photos outside the current view (another album, hidden WhatsApp photos, …); those
+        are read from the database on a connection of their own, since the library's connection
+        belongs to the UI thread.
+        """
+        found = self.media_index.get(item_id) or self._media_extra.get(item_id)
+        if found:
+            return found
+        db = self._lib.root / APP_DIR / DB_NAME
+        try:
+            conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)
+            try:
+                row = conn.execute("SELECT rel_path, sha1, kind FROM items WHERE id = ?", (item_id,)).fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return None
+        if not row:
+            return None
+        found = (self._lib.root / row[0], row[1], row[2])
+        self._media_extra[item_id] = found
+        return found
+
+    def all_media(self) -> list[tuple[Path, str, str]]:
+        """Every photo and video shown in the library, newest first (the timeline's order
+        without filters): what thumbnails are made for, and read into memory first."""
+        rows = self._lib.conn.execute(
+            f"SELECT i.rel_path, i.sha1, i.kind FROM items i WHERE {tagging._VISIBLE} "
+            "ORDER BY i.taken_at IS NULL, i.taken_at DESC, i.id DESC").fetchall()
+        return [(self._lib.root / rel, sha1, kind) for rel, sha1, kind in rows]
 
     @property
     def filter(self) -> BrowseFilter:
@@ -279,6 +317,7 @@ class LibraryController(QObject):
         self.media_index = {
             it.id: (self._lib.root / it.rel_path, it.sha1, it.kind) for it in self._items
         }
+        self._media_extra = {}  # an import or undo may have moved files: look them up again
         self._list.set_items(self._items)
         self._rebuild_rows()
         self.changed.emit()
