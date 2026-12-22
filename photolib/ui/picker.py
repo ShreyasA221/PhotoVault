@@ -8,7 +8,7 @@ from PySide6.QtCore import Property, QObject, QSettings, Signal, Slot
 
 from photolib.core.backup import human_size
 from photolib.core.lock import LibraryBusy, LibraryLock
-from photolib.ui.collection import Collection, is_library
+from photolib.ui.collection import Collection, is_library, is_backup_copy, settings_store
 
 LAST_KEY = "last_library"
 
@@ -21,7 +21,9 @@ class PickerController(QObject):
                  parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._c = collection
-        self._settings = settings or QSettings()
+        # PhotosLibrary.ini in the collection folder (beside PhotosLibrary.exe), so the folder
+        # carries everything with it
+        self._settings = settings if settings is not None else settings_store(collection.root)
         self._rows: list[dict] = []
         self._error = ""
         self.choice: Path | None = None
@@ -29,13 +31,13 @@ class PickerController(QObject):
 
     @Slot()
     def refresh(self) -> None:
-        last = str(self._settings.value(f"{LAST_KEY}:{self._c.root}", "") or "")
+        last = str(self._settings.value(LAST_KEY, "") or "")  # a folder name: drive letters may change
         self._rows = [
             {
                 "path": str(lib.path),
                 "name": lib.name,
                 "backupCopy": lib.backup_copy,
-                "last": str(lib.path) == last,
+                "last": lib.name == last,
                 "photos": f"{lib.photos:,}" if lib.counts else "–",
                 "videos": f"{lib.videos:,}" if lib.counts else "–",
                 "photoSize": human_size(lib.photo_bytes) if lib.counts else "",
@@ -77,7 +79,9 @@ class PickerController(QObject):
         except LibraryBusy:
             return self._fail(f"{folder.name} is already open in another window.")
         self._error = ""
-        self._settings.setValue(f"{LAST_KEY}:{self._c.root}", str(folder))
+        if not is_backup_copy(folder):  # a backup drive is only read
+            self._settings.setValue(LAST_KEY, folder.name)
+            self._settings.sync()
         self.choice = folder
         self.chosen.emit(str(folder))
         return ""

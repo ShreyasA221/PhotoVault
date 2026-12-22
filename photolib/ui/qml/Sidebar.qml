@@ -61,6 +61,7 @@ Rectangle {
         NavItem { text: "People"; iconPath: Icons.people; active: root.section === "people"; onClicked: root.navigate("people") }
         NavItem { text: "Places"; iconPath: Icons.places; active: root.section === "places"; onClicked: root.navigate("places") }
         NavItem { text: "Videos"; iconPath: Icons.videos; active: root.section === "videos"; onClicked: root.navigate("videos") }
+        NavItem { objectName: "navProgress"; text: "Progress"; iconPath: Icons.progress; active: root.section === "progress"; onClicked: root.navigate("progress") }
         NavItem {
             text: "Print queue"
             iconPath: Icons.printer
@@ -69,6 +70,7 @@ Rectangle {
             Accessible.name: "Print queue, " + library.printQueueCount + " photos"
             onClicked: root.navigate("prints")
         }
+        NavItem { objectName: "navSettings"; text: "Settings"; iconPath: Icons.settings; active: root.section === "settings"; onClicked: root.navigate("settings") }
 
         Label {
             Layout.topMargin: 20
@@ -99,7 +101,7 @@ Rectangle {
                     id: smartMenu
                     MenuItem {
                         text: "Rename…"
-                        onTriggered: { renameDialog.searchId = smart.modelData.id; renameField.text = smart.modelData.name; renameDialog.open() }
+                        onTriggered: { renameSmart.searchId = smart.modelData.id; renameSmart.openFor(smart.modelData.name) }
                     }
                     MenuItem { text: "Delete"; onTriggered: library.deleteSavedSearch(smart.modelData.id) }
                 }
@@ -136,7 +138,7 @@ Rectangle {
             Layout.topMargin: 12
             implicitHeight: backupCol.implicitHeight + 24
             hoverEnabled: true
-            Accessible.name: "Backup status. Open backup settings"
+            Accessible.name: "Backup status. Open the Backup page"
             onClicked: root.navigate("backup")
             background: Rectangle {
                 radius: 8
@@ -190,19 +192,11 @@ Rectangle {
         }
     }
 
-    Dialog {
-        id: renameDialog
+    RenamePopup {
+        id: renameSmart
+        objectName: "renameSmart"
         property int searchId: -1
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.6) }
-        topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
-        background: Rectangle { color: Theme.field; radius: 8; border.color: "#3d3d3d" }
         title: "Rename smart album"
-        standardButtons: Dialog.Cancel | Dialog.Ok
-        onOpened: { renameField.selectAll(); renameField.forceActiveFocus() }
-        TextField { id: renameField; width: 300; onAccepted: renameDialog.accept() }
-        onAccepted: library.renameSavedSearch(searchId, renameField.text)
+        saver: function (t) { return library.renameSavedSearch(searchId, t) ? "" : "Give the smart album a name." }
     }
 }

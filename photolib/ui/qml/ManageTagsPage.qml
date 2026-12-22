@@ -6,6 +6,13 @@ import "Icons.js" as Icons
 // Rename, merge, re-kind and delete tags in one place.
 Item {
     id: page
+    RenamePopup {
+        id: renameTag
+        objectName: "renameTag"
+        property int tagId: -1
+        hint: "Renaming to the name of another tag merges the two. Folders with the old name get the new one in future imports."
+        saver: function (t) { return library.renameTag(tagId, t) ? "" : "Give the tag a name." }
+    }
     signal back()
     property var checked: []  // tag names ticked for merging
 
@@ -109,10 +116,9 @@ Item {
                         AbstractButton {
                             id: nameButton
                             anchors.fill: parent
-                            visible: !editor.visible
                             hoverEnabled: true
                             Accessible.name: "Rename " + row.name
-                            onClicked: { editor.text = row.name; editor.visible = true; editor.selectAll(); editor.forceActiveFocus() }
+                            onClicked: { renameTag.tagId = row.tagId; renameTag.title = "Rename “" + row.name + "”"; renameTag.openFor(row.name) }
                             contentItem: Label {
                                 text: row.name
                                 font.weight: Font.DemiBold
@@ -121,15 +127,6 @@ Item {
                                 color: nameButton.hovered ? Theme.accent : Theme.text
                             }
                             background: Item { }
-                        }
-                        TextField {
-                            id: editor
-                            anchors.fill: parent
-                            visible: false
-                            font.pixelSize: 13
-                            onAccepted: { library.renameTag(row.tagId, text); visible = false }
-                            Keys.onEscapePressed: visible = false
-                            onActiveFocusChanged: if (!activeFocus) visible = false
                         }
                     }
                     Item {

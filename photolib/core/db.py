@@ -25,7 +25,7 @@ class ReadOnlyLibrary(Exception):
 class OldLayout(Exception):
     """A library made by a test version, with Library\\ and _Dump\\ instead of Photos\\ and Inbox\\."""
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -135,6 +135,12 @@ CREATE TABLE IF NOT EXISTS print_items (
 );
 CREATE INDEX IF NOT EXISTS print_items_item ON print_items(item_id);
 CREATE INDEX IF NOT EXISTS print_items_status ON print_items(status);
+
+-- added in schema version 5: folder-name rules ("Diwali pics" always becomes "Diwali")
+CREATE TABLE IF NOT EXISTS tag_rules (
+    name TEXT PRIMARY KEY COLLATE NOCASE,  -- a tag name made from a folder name
+    tag  TEXT NOT NULL                     -- the tag it becomes
+);
 """
 
 
@@ -224,7 +230,7 @@ class Library:
 
     @property
     def dump_dir(self) -> Path:
-        """Where the user drops folders to import (Settings); ``<library>\\_Dump`` by default."""
+        """Where the user drops folders to import (Settings); ``<library>\\Inbox`` by default."""
         return Path(self.setting("dump_path") or self.root / DUMP_DIR)
 
     def require_writable(self, what: str) -> None:
@@ -236,6 +242,10 @@ class Library:
     def is_backup_copy(self) -> bool:
         """This is a library's copy on a backup drive: view only (the next sync replaces it)."""
         return is_backup_copy(self.root)
+
+    def tag_rules(self) -> dict[str, str]:
+        """Folder-name rules: casefolded folder tag -> the tag it becomes."""
+        return {name.casefold(): tag for name, tag in self.conn.execute("SELECT name, tag FROM tag_rules")}
 
     def tag_ignore(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT name FROM tag_ignore ORDER BY name")]

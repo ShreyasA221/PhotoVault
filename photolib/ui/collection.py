@@ -7,6 +7,10 @@
       Prajakta Mobile\\          another library
 
 A library is any folder in it holding ``.photoapp\\library.db``; its folder name is its name.
+
+Nothing is kept outside it: no registry entries, no environment variables. The few app-wide
+settings (which library was opened last) are in ``PhotosLibrary.ini`` next to the program;
+everything about a library is in its own database.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from pathlib import Path
 from photolib.core.config import APP_DIR, DB_NAME
 from photolib.core.db import Library, is_backup_copy
 
+SETTINGS_FILE = "PhotosLibrary.ini"  # app-wide settings, next to PhotosLibrary.exe
 SETTINGS_KEY = "collection_root"  # only used when running from source (no PhotosLibrary.exe)
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
@@ -84,6 +89,21 @@ def program_collection() -> Path | None:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return None
+
+
+def program_folder() -> Path:
+    """Where the program is: the built app's own folder (the collection), or the source checkout."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[2]
+
+
+def settings_store(folder: Path | None = None):
+    """App-wide settings as an .ini file in ``folder`` (default: the program's folder), never the
+    Windows registry."""
+    from PySide6.QtCore import QSettings
+
+    return QSettings(str(Path(folder or program_folder()) / SETTINGS_FILE), QSettings.Format.IniFormat)
 
 
 def check_name(name: str) -> str:

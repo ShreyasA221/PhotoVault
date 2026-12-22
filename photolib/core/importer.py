@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from photolib.core import fileops
+from photolib.core import fileops, tagging
 from photolib.core.config import (
     DUPLICATES_DIR,
     LIBRARY_DIR,
@@ -86,7 +86,7 @@ class ImportCheck:
 
     found: int = 0         # photos and videos in the plan (duplicates included)
     imported: int = 0      # in the library at the recorded size, gone from the dump
-    duplicates: int = 0    # set aside in _Dump\\_duplicates
+    duplicates: int = 0    # set aside in Inbox\\Duplicates
     left_in_dump: int = 0  # not moved (an error, or the import was paused); still where it was
     problems: list[str] = field(default_factory=list)
 
@@ -276,6 +276,7 @@ def plan_import(
     scanned = scan(dump)
     dump = fileops.plain_path(fileops.long_path(dump))
     ignore = lib.tag_ignore() if lib else cfg.tag_ignore
+    rules = lib.tag_rules() if lib else {}  # folder-name rules: "Diwali pics" -> "Diwali"
 
     say(f"Reading dates of {len(scanned.files):,} files")
     metas = read_metadata(
@@ -290,7 +291,7 @@ def plan_import(
                 meta=meta,
                 date=resolve_date(meta, f.path.name, f.folder_parts, f.mtime),
                 source=source_tag(f.path.name, meta.make),
-                tags=folder_tags(f.folder_parts, ignore),
+                tags=folder_tags(f.folder_parts, ignore, rules),
                 sidecar=scanned.sidecars.get(f.path),
             )
         )
@@ -416,10 +417,9 @@ def format_report(plan: ImportPlan, *, limit: int = 25) -> str:
 
 
 def _ensure_tag(conn: sqlite3.Connection, name: str, kind: str) -> int:
-    row = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
-    if row:
-        return row[0]
-    return conn.execute("INSERT INTO tags(name, kind) VALUES (?, ?)", (name, kind)).lastrowid
+    # the same rules as tagging by hand: a kind chosen in the import review applies to an
+    # existing tag too, and source tags keep their kind
+    return tagging.ensure_tag(conn, name, kind)[0]
 
 
 def _add_tags(conn: sqlite3.Connection, item_id: int, tags: list[str], source: str, kind: str, import_id: int) -> None:
@@ -503,9 +503,11 @@ def _import_one(
             import_id,
         ),
     ).lastrowid
-    _add_folder_tags(conn, item_id, item.tags, kinds or {}, import_id)
+    # The source tag first: a folder called "WhatsApp" then joins the WhatsApp source album
+    # instead of creating a plain "WhatsApp" tag that the source tag would have to reuse.
     if item.source:
         _add_tags(conn, item_id, [item.source], "auto", "source", import_id)
+    _add_folder_tags(conn, item_id, item.tags, kinds or {}, import_id)
     conn.commit()  # move marked done + item recorded, atomically
     return item_id
 

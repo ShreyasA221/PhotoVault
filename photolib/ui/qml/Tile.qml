@@ -10,6 +10,7 @@ Item {
     property real size: 150
     signal open(int index)
     signal toggle(int index)
+    signal extend(int index)  // Shift+click: select the range up to here
     signal hover(int index, bool on)
 
     width: size
@@ -51,7 +52,9 @@ Item {
         cursorShape: Qt.PointingHandCursor
         onContainsMouseChanged: root.hover(root.tile.index, containsMouse)
         onClicked: (mouse) => {
-            if ((mouse.modifiers & Qt.ControlModifier) || library.selectedCount > 0)
+            if (mouse.modifiers & Qt.ShiftModifier)
+                root.extend(root.tile.index)
+            else if ((mouse.modifiers & Qt.ControlModifier) || library.selectedCount > 0)
                 root.toggle(root.tile.index)
             else
                 root.open(root.tile.index)

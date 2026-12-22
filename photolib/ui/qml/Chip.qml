@@ -7,14 +7,25 @@ Rectangle {
     id: chip
     property string text
     property bool removable: false
+    property bool clickable: false  // clicking the name does something (e.g. opens the album)
     property int fontSize: 12
     signal removed()
+    signal clicked()
 
     implicitHeight: fontSize > 12 ? 28 : 24
     implicitWidth: row.implicitWidth + 16
     radius: height / 2
-    color: Theme.chip
+    color: clickable && nameArea.containsMouse ? "#4a4a4a" : Theme.chip
     border.color: fontSize > 12 ? Theme.fieldBorder : "transparent"
+
+    MouseArea {
+        id: nameArea
+        anchors.fill: parent
+        enabled: chip.clickable
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: chip.clicked()
+    }
 
     RowLayout {
         id: row

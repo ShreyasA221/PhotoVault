@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import "Icons.js" as Icons
 
-// Backup drives (sync, verify, add, rename) and library settings (CLAUDE.md §7, §8).
+// Backup drives: sync, verify, add, rename (CLAUDE.md §7). Settings have their own page.
 Item {
     id: page
 
@@ -14,17 +14,17 @@ Item {
         onAccepted: page.addError = backup.addDrive(selectedFolder.toString(), "")
     }
     property string addError: ""
-    property string settingsError: ""
-
-    FolderDialog {
-        id: dumpDialog
-        title: "Choose the dump folder (where you drop folders to import)"
-        onAccepted: page.settingsError = importer.setDumpPath(selectedFolder.toString())
-    }
-    FolderDialog {
-        id: printDialog
-        title: "Choose the folder for lab prints"
-        onAccepted: page.settingsError = prints.setPrintFolder(selectedFolder.toString())
+    RenamePopup {
+        id: renameDrive
+        objectName: "renameDrive"
+        property int driveId: -1
+        title: "Rename drive"
+        hint: "The name is only a label; the drive is recognised by its ID file, not its name or letter."
+        saver: function (t) {
+            var err = backup.renameDrive(driveId, t)
+            if (err === "") library.notify("Drive renamed to “" + t.trim() + "”")
+            return err
+        }
     }
 
     ScrollView {
@@ -45,13 +45,13 @@ Item {
                 Layout.bottomMargin: 32
                 spacing: 16
 
-                Label { text: "Backup and settings"; font.pixelSize: 28; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
+                Label { text: "Backup"; font.pixelSize: 28; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
                 Label {
                     Layout.fillWidth: true
                     Layout.maximumWidth: 760
                     text: "Each drive keeps a full copy of the library, and every copy is checked against its SHA-1. "
-                          + "Videos leave this laptop only once both drives have a verified copy. Nothing is ever deleted "
-                          + "from a drive: files the library no longer has move to PhotoArchive\\_Removed."
+                          + "Every photo and video also stays on this laptop. Nothing is ever deleted from a drive: files "
+                          + "the library no longer has move to PhotosLibrary\\" + library.libraryName + "\\Removed on that drive."
                     wrapMode: Text.WordWrap
                     color: Theme.textMuted
                     lineHeight: 1.15
@@ -83,33 +83,19 @@ Item {
                                 RowLayout {
                                     spacing: 10
                                     Icon { path: card.modelData.connected ? Icons.drive : Icons.driveOff; color: card.modelData.connected ? Theme.accent : Theme.textDim; size: 22 }
-                                    Item {
+                                    Label {
                                         Layout.fillWidth: true
-                                        implicitHeight: 30
-                                        Label {
-                                            id: nameLabel
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: card.modelData.label
-                                            font.pixelSize: 18
-                                            font.weight: Font.DemiBold
-                                            visible: !nameEdit.visible
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.IBeamCursor
-                                                onClicked: { nameEdit.text = card.modelData.label; nameEdit.visible = true; nameEdit.forceActiveFocus(); nameEdit.selectAll() }
-                                            }
-                                            ToolTip.visible: false
-                                        }
-                                        TextField {
-                                            id: nameEdit
-                                            anchors.fill: parent
-                                            visible: false
-                                            font.pixelSize: 14
-                                            Accessible.name: "Drive name"
-                                            onAccepted: { backup.renameDrive(card.modelData.id, text); visible = false }
-                                            Keys.onEscapePressed: visible = false
-                                            onActiveFocusChanged: if (!activeFocus) visible = false
-                                        }
+                                        text: card.modelData.label
+                                        font.pixelSize: 18
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+                                    FlatButton {
+                                        objectName: "renameDriveButton"
+                                        visible: !library.readOnly
+                                        implicitHeight: 28
+                                        text: "Rename"
+                                        onClicked: { renameDrive.driveId = card.modelData.id; renameDrive.openFor(card.modelData.label) }
                                     }
                                 }
                                 Label {
@@ -247,85 +233,6 @@ Item {
                         text: backup.message
                         wrapMode: Text.WordWrap
                         lineHeight: 1.4
-                    }
-                }
-
-                // ------------------------------------------------ settings
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: 16; height: 1; color: Theme.border }
-                Label { text: "Settings"; font.pixelSize: 20; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
-                GridLayout {
-                    columns: 3
-                    columnSpacing: 16
-                    rowSpacing: 10
-                    Label { text: "Library"; font.pixelSize: 13; color: Theme.textDim }
-                    Label { text: library.libraryName + "  ·  " + library.libraryRoot; font.pixelSize: 13 }
-                    RowLayout {
-                        spacing: 8
-                        FlatButton { variant: "field"; text: "Open folder"; onClicked: Qt.openUrlExternally("file:///" + library.libraryRoot.replace(/\\/g, "/")) }
-                        FlatButton {
-                            variant: "field"; text: "Switch library…"
-                            tip: "Close this library and choose another (or make a new one)"
-                            onClicked: appSettings.switchLibrary()
-                        }
-                    }
-                    Label { text: "Dump folder"; font.pixelSize: 13; color: Theme.textDim }
-                    Label { text: importer.dumpPath; font.pixelSize: 13 }
-                    FlatButton { variant: "field"; text: "Change…"; onClicked: dumpDialog.open() }
-                    Label { text: "Print folder"; font.pixelSize: 13; color: Theme.textDim }
-                    Label { text: prints.printFolder; font.pixelSize: 13 }
-                    RowLayout {
-                        spacing: 8
-                        FlatButton { variant: "field"; text: "Change…"; onClicked: printDialog.open() }
-                        FlatButton {
-                            visible: !prints.printFolderIsDefault
-                            variant: "field"; text: "Use default"
-                            onClicked: page.settingsError = prints.setPrintFolder("")
-                        }
-                    }
-                }
-                Label {
-                    visible: page.settingsError !== ""
-                    text: page.settingsError
-                    color: Theme.warn
-                }
-
-                Label {
-                    Layout.topMargin: 12
-                    text: "Folder names that never become tags"
-                    font.pixelSize: 20
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.Heading
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 760
-                    text: "Used by the next import. Camera folders like DCIM are always skipped."
-                    font.pixelSize: 12
-                    color: Theme.textDim
-                    wrapMode: Text.WordWrap
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 760
-                    spacing: 6
-                    Repeater {
-                        model: library.tagIgnore
-                        delegate: Chip {
-                            required property string modelData
-                            text: modelData
-                            fontSize: 13
-                            removable: true
-                            onRemoved: library.removeIgnore(modelData)
-                        }
-                    }
-                    TextField {
-                        id: ignoreInput
-                        width: 200
-                        height: 30
-                        font.pixelSize: 13
-                        placeholderText: "Add a folder name"
-                        Accessible.name: "Add a folder name to ignore"
-                        onAccepted: { library.addIgnore(text); text = "" }
                     }
                 }
             }

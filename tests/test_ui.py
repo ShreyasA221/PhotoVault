@@ -286,8 +286,10 @@ def test_backup_controller_reports_full_drive(controller: LibraryController, tmp
 
 def test_ignore_list_editing(controller: LibraryController) -> None:
     assert "DCIM" in controller.tagIgnore
-    controller.addIgnore("  Old Phone  ")
+    assert controller.addIgnore("  Old Phone  ") == ""
     assert "Old Phone" in controller.tagIgnore
+    assert "already" in controller.addIgnore("old phone")  # says why nothing changed
+    assert controller.addIgnore("   ") == "Type a folder name."
     controller.removeIgnore("Old Phone")
     assert "Old Phone" not in controller.tagIgnore
 
@@ -499,3 +501,286 @@ def test_cancelled_thumbnail_job_never_runs(qapp) -> None:
     pool.waitForDone(5000)
     QCoreApplication.processEvents()
     assert ran == [] and blocker is not None
+
+
+def test_add_to_album_popup_makes_a_new_album(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    controller.toggleSelected(0)
+    popup = win.findChild(QObject, "albumPicker")
+    QMetaObject.invokeMethod(popup, "open")
+    wait_until(lambda: popup.property("opened"), timeout=2)
+    assert "WhatsApp" not in popup.property("matches").toVariant()  # sources are not albums to add to
+    popup.setProperty("query", "Anniversary")
+    wait_until(lambda: False, timeout=0.1)
+    assert popup.property("canCreate")
+    kind = win.findChild(QObject, "newAlbumKind")
+    people = next(i for i, k in enumerate(controller.tagKinds) if k["key"] == "people")
+    kind.setProperty("currentIndex", people)
+    QMetaObject.invokeMethod(popup, "add", Q_ARG("QVariant", "Anniversary"), Q_ARG("QVariant", kind.property("currentValue")))
+    wait_until(lambda: False, timeout=0.2)
+    from photolib.core import tagging
+
+    assert "Anniversary" in {a.name for a in tagging.list_albums(controller.library.conn, kind="people")}
+    assert not popup.property("opened") and warnings == []
+    engine.deleteLater()
+
+
+def test_enter_in_add_to_album_picks_the_exact_name(controller: LibraryController) -> None:
+    """Typing "Goa" + Enter adds to "Goa", not to a bigger album whose name contains it."""
+    from photolib.core import tagging
+
+    big = [controller.itemIdAt(i) for i in range(4)]
+    tagging.add_tags(controller.library.conn, big, ["Goa trip"])
+    controller._reload_tags()
+    engine, win, warnings = _load(controller)
+    popup = win.findChild(QObject, "albumPicker")
+    field = next(o for o in popup.findChildren(QObject) if o.property("placeholderText") == "Find an album")
+    for typed, expected in (("goa", "Goa"), ("Brand new", "Brand new")):
+        controller.clearSelection()
+        controller.toggleSelected(5)
+        QMetaObject.invokeMethod(popup, "open")
+        wait_until(lambda: popup.property("opened"), timeout=2)
+        field.setProperty("text", typed)
+        popup.setProperty("query", typed)
+        QMetaObject.invokeMethod(field, "accepted")
+        wait_until(lambda: False, timeout=0.2)
+        assert expected in controller.details(5)["tags"], typed
+        assert "Goa trip" not in controller.details(5)["tags"]
+    assert warnings == []
+    engine.deleteLater()
+
+
+# ------------------------------------------------------------------ navigation
+
+
+def _call(win, name: str, *args):
+    QMetaObject.invokeMethod(win, name, *[Q_ARG("QVariant", a) for a in args])
+    wait_until(lambda: False, timeout=0.15)
+
+
+def _crumbs(win) -> list[str]:
+    crumbs = win.property("crumbs")
+    return [c["label"] for c in (crumbs.toVariant() if hasattr(crumbs, "toVariant") else crumbs)]
+
+
+def test_back_and_forward_return_to_pages_albums_and_searches(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    home = _crumbs(win)
+    assert home == [controller.libraryName]
+    _call(win, "goSection", "people")
+    _call(win, "openAlbum", "Diwali")
+    assert win.property("inAlbum") and _crumbs(win) == [controller.libraryName, "People", "Diwali"]
+    n_album = controller.count
+    _call(win, "goFiltered", [], 2019, True)
+    assert controller.untaggedOnly and controller.filterYear == 2019
+    assert _crumbs(win)[-1] == controller.filterLabel
+    _call(win, "goBack")
+    assert win.property("inAlbum") and controller.count == n_album and not controller.untaggedOnly
+    _call(win, "goBack")
+    assert win.property("section") == "people" and not win.property("inAlbum")
+    _call(win, "goForward")
+    assert win.property("inAlbum") and win.property("albumName") == "Diwali"
+    _call(win, "goForward")
+    assert controller.untaggedOnly
+    # following the first crumb goes home: everything, no album
+    _call(win, "followCrumb", "home")
+    assert _crumbs(win) == home and controller.filterLabel == "" and not win.property("inAlbum")
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_leaving_videos_shows_photos_again(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    _call(win, "goSection", "videos")
+    assert controller.kind == "video"
+    _call(win, "goSection", "albums")
+    _call(win, "goSection", "timeline")
+    assert controller.kind == "all"
+    _call(win, "goBack")
+    _call(win, "goBack")
+    assert win.property("section") == "videos" and controller.kind == "video"
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_go_to_box_reaches_any_place(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    goto = win.findChild(QObject, "goTo")
+    for text, check in (
+        ("progress", lambda: win.property("section") == "progress"),
+        ("goa", lambda: win.property("inAlbum") and win.property("albumName") == "Goa"),
+        ("2019", lambda: controller.filterYear == 2019),
+        ("untagged", lambda: controller.untaggedOnly),
+    ):
+        QMetaObject.invokeMethod(goto, "open")
+        wait_until(lambda: goto.property("opened"), timeout=2)
+        field = win.findChild(QObject, "goToField")
+        field.setProperty("text", text)
+        QMetaObject.invokeMethod(goto, "refresh")
+        QMetaObject.invokeMethod(goto, "go", Q_ARG("QVariant", 0))
+        wait_until(lambda: False, timeout=0.2)
+        assert check(), text
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_month_jump_and_show_in_timeline(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    _call(win, "openAlbum", "Goa")
+    photo = 0
+    item = controller.itemIdAt(photo)
+    win.setProperty("viewerIndex", photo)
+    wait_until(lambda: False, timeout=0.3)
+    viewer = win.findChild(QObject, "showInTimeline")
+    assert viewer is not None
+    _call(win, "goItem", item)
+    assert win.property("viewerIndex") == -1 and controller.filterLabel == "" and controller.indexOfItem(item) >= 0
+    _call(win, "goMonth", "2019-10")
+    assert win.property("section") == "timeline"
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_progress_page_rows_open_their_photos(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    _call(win, "goSection", "progress")
+    page = win.findChild(QObject, "progressPage")
+    card = page.property("card")
+    card = card.toVariant() if hasattr(card, "toVariant") else card
+    assert card["total"] == controller.count
+    year = next(y for y in card["years"] if y["year"] and y["untagged"])
+    QMetaObject.invokeMethod(page, "openFiltered", Q_ARG("QVariant", []), Q_ARG("int", year["year"]), Q_ARG("bool", True))
+    wait_until(lambda: False, timeout=0.2)
+    assert win.property("section") == "timeline" and controller.count == year["untagged"]
+    _call(win, "goBack")
+    assert win.property("section") == "progress"
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_every_page_loads_with_the_nav_bar(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    for name in ("timeline", "albums", "people", "places", "videos", "progress", "prints", "import", "backup", "tags", "settings"):
+        _call(win, "goSection", name)
+        assert win.property("section") == name
+        assert win.findChild(QObject, "navBar").property("visible")
+    QMetaObject.invokeMethod(win.findChild(QObject, "shortcutsPopup"), "open")
+    wait_until(lambda: False, timeout=0.2)
+    assert warnings == []
+    engine.deleteLater()
+
+
+# ------------------------------------------------------------------ settings page and save feedback
+
+
+def _toast(win) -> tuple[str, bool]:
+    t = win.findChild(QObject, "toast")
+    return t.property("text"), t.property("ok")
+
+
+def test_settings_page_says_what_was_saved(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    _call(win, "goSection", "settings")
+    assert win.property("section") == "settings"
+    assert _crumbs(win)[-1] == "Settings"
+    page = win.findChild(QObject, "settingsPage")
+    assert page.property("visible")
+
+    # ignore list: Add saves, then says so beside the box and in the toast
+    field = page.findChild(QObject, "ignoreField")
+    field.setProperty("text", "Old Phone")
+    QMetaObject.invokeMethod(field, "submit")
+    wait_until(lambda: False, timeout=0.1)
+    assert "Old Phone" in controller.tagIgnore
+    assert field.property("status") == "✓ Added" and field.property("ok")
+    assert field.property("text") == ""  # ready for the next one
+    assert _toast(win)[1] and "Old Phone" in _toast(win)[0]
+    # the same name again: nothing saved, and it says why
+    field.setProperty("text", "old phone")
+    QMetaObject.invokeMethod(field, "submit")
+    wait_until(lambda: False, timeout=0.1)
+    assert not field.property("ok") and "already" in field.property("status")
+    assert field.property("text") == "old phone"  # kept, so it can be fixed
+
+    # folder-name rule
+    page.findChild(QObject, "ruleFrom").setProperty("text", "Diwali pics")
+    page.findChild(QObject, "ruleTo").setProperty("text", "Diwali")
+    QMetaObject.invokeMethod(page.findChild(QObject, "addRule"), "clicked")
+    wait_until(lambda: False, timeout=0.1)
+    assert page.findChild(QObject, "ruleStatus").property("text") == "✓ Rule saved"
+    assert {"name": "Diwali pics", "tag": "Diwali"} in controller.tagRules
+    assert _toast(win)[1] and "Diwali" in _toast(win)[0]
+    page.findChild(QObject, "ruleFrom").setProperty("text", "Same")
+    page.findChild(QObject, "ruleTo").setProperty("text", "same")
+    QMetaObject.invokeMethod(page.findChild(QObject, "addRule"), "clicked")
+    wait_until(lambda: False, timeout=0.1)
+    assert page.findChild(QObject, "ruleStatus").property("text") == "The two names are the same."
+
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_settings_is_in_the_go_to_box(controller: LibraryController) -> None:
+    targets = controller.goToTargets("sett")
+    assert any(t["kind"] == "section" and t["key"] == "settings" for t in targets)
+
+
+def test_refused_change_shows_a_warning_toast(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    controller.notify("Couldn't save that.", False)
+    wait_until(lambda: False, timeout=0.1)
+    assert _toast(win) == ("Couldn't save that.", False)
+    controller.notify("Saved")
+    wait_until(lambda: False, timeout=0.1)
+    assert _toast(win) == ("Saved", True)
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_rename_drive_popup_saves_or_says_why(controller: LibraryController, tmp_path: Path) -> None:
+    a, b = _drive(tmp_path, "usbA"), _drive(tmp_path, "usbB")
+    engine, win, warnings = _load(controller, [a, b])
+    bc = engine._backup
+    assert bc.addDrive(str(a), "") == "" and bc.addDrive(str(b), "") == ""
+    first, second = bc.drives[0], bc.drives[1]
+    _call(win, "goSection", "backup")
+    popup = win.findChild(QObject, "renameDrive")
+    popup.setProperty("driveId", first["id"])
+    QMetaObject.invokeMethod(popup, "openFor", Q_ARG("QVariant", first["label"]))
+    assert wait_until(lambda: popup.property("opened"), timeout=2)
+    edit = popup.findChild(QObject, "renameField")
+    edit.setProperty("text", second["label"])  # taken: refused, popup stays open with the reason
+    QMetaObject.invokeMethod(edit, "submit")
+    wait_until(lambda: False, timeout=0.1)
+    assert popup.property("opened") and "already called" in edit.property("status")
+    edit.setProperty("text", "Blue WD")
+    QMetaObject.invokeMethod(edit, "submit")
+    assert wait_until(lambda: not popup.property("opened"), timeout=2)
+    assert any(d["label"] == "Blue WD" for d in bc.drives)
+    assert _toast(win) == ("Drive renamed to “Blue WD”", True)
+    assert warnings == []
+    engine.deleteLater()
+
+
+def test_manage_tags_rename_popup(controller: LibraryController) -> None:
+    engine, win, warnings = _load(controller)
+    _call(win, "goSection", "tags")
+    conn = controller._lib.conn
+    tag_id = conn.execute("INSERT INTO tags(name, kind) VALUES ('Lonavala', 'place')").lastrowid
+    conn.commit()
+    popup = win.findChild(QObject, "renameTag")
+    popup.setProperty("tagId", tag_id)
+    QMetaObject.invokeMethod(popup, "openFor", Q_ARG("QVariant", "Lonavala"))
+    assert wait_until(lambda: popup.property("opened"), timeout=2)
+    edit = popup.findChild(QObject, "renameField")
+    edit.setProperty("text", "   ")
+    QMetaObject.invokeMethod(edit, "submit")
+    wait_until(lambda: False, timeout=0.1)
+    assert popup.property("opened") and edit.property("status") == "Give the tag a name."
+    edit.setProperty("text", "Lonavala trip")
+    QMetaObject.invokeMethod(edit, "submit")
+    assert wait_until(lambda: not popup.property("opened"), timeout=2)
+    assert conn.execute("SELECT name FROM tags WHERE id = ?", (tag_id,)).fetchone()[0] == "Lonavala trip"
+    assert _toast(win)[1] and "Lonavala trip" in _toast(win)[0]
+    assert warnings == []
+    engine.deleteLater()

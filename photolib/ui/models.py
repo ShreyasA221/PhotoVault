@@ -26,7 +26,7 @@ from PySide6.QtCore import (
     Slot,
 )
 
-from photolib.core import browse, printing, saved, tagging
+from photolib.core import browse, printing, saved, stats, tagging
 from photolib.core.browse import BrowseFilter, GridItem, GridRow
 from photolib.core.db import Library
 from photolib.core.fileops import long_path
@@ -196,6 +196,13 @@ def _thousands(n: int) -> str:
     return f"{n:,}"
 
 
+_KIND_PHRASES = {"people": "a Person", "place": "a Place", "event": "an Event", "other": "Other", "source": "a Source"}
+
+
+def _items(n: int) -> str:
+    return f"{_thousands(n)} item" + ("" if n == 1 else "s")
+
+
 def _writable(method):
     """A change asked of a backup copy (opened from a drive) is refused with a short notice."""
     import functools
@@ -203,9 +210,9 @@ def _writable(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         if self._lib.is_backup_copy:
-            self.printNotice.emit("This is a backup copy: view only. Make changes on the laptop.")
+            self.notice.emit("This is a backup copy: view only. Make changes on the laptop.", False)
             return [] if method.__name__ == "tagSelection" else False if method.__name__ in (
-                "addTag", "saveSearch", "renameSavedSearch", "renameTag") else None
+                "addTag", "saveSearch", "renameSavedSearch", "renameTag") else "View only" if method.__name__ in ("addTagRule", "addIgnore") else None
         return method(self, *args, **kwargs)
 
     return wrapper
@@ -218,11 +225,13 @@ class LibraryController(QObject):
     selectionChanged = Signal()
     columnsChanged = Signal()
     tagsChanged = Signal()  # tags or albums changed (names, kinds, counts)
+    tagRenamed = Signal(str, str)  # old name, new name (after a rename or a merge): an open album follows
     savedChanged = Signal()
     albumsFilterChanged = Signal()
     ignoreChanged = Signal()
     printsChanged = Signal()  # something was queued, exported or printed
     printNotice = Signal(str)  # short message for a toast
+    notice = Signal(str, bool)  # a change was saved (True) or refused (False): the toast says which
     printAgainAsked = Signal("QVariantList", str)  # item ids, "Printed on <date>. Add again?"
     collapseChanged = Signal()  # months or album sections collapsed / expanded
 
@@ -420,10 +429,10 @@ class LibraryController(QObject):
         self._reload_tags()
         self.reload()
 
-    def _after_tag_edit(self) -> None:
+    def _after_tag_edit(self, search_changed: bool = False) -> None:
         """Tags changed: albums, month meta lines and tag searches may all change."""
         self._reload_tags()
-        if self._filter.tags or self._filter.untagged:
+        if search_changed or self._filter.tags or self._filter.untagged:
             self.reload()  # which items match may have changed
         else:
             # Same items: only the month lines ("Diwali · Pune · 34 items") change. Rows keep
@@ -539,14 +548,20 @@ class LibraryController(QObject):
 
     tagIgnore = Property("QVariantList", _get_tag_ignore, notify=ignoreChanged)
 
-    @Slot(str)
+    @Slot(str, result=str)
     @_writable
-    def addIgnore(self, name: str) -> None:
-        name = name.strip()
-        if name:
-            self._lib.conn.execute("INSERT OR IGNORE INTO tag_ignore(name) VALUES (?)", (name,))
-            self._lib.conn.commit()
-            self.ignoreChanged.emit()
+    def addIgnore(self, name: str) -> str:
+        """Returns "" when saved, else what is wrong (shown next to the field)."""
+        name = " ".join(name.split())
+        if not name:
+            return "Type a folder name."
+        if self._lib.conn.execute("SELECT 1 FROM tag_ignore WHERE name = ?", (name,)).fetchone():
+            return f"“{name}” is already on the list."
+        self._lib.conn.execute("INSERT INTO tag_ignore(name) VALUES (?)", (name,))
+        self._lib.conn.commit()
+        self.ignoreChanged.emit()
+        self.notify(f"Folders called “{name}” will not become tags in future imports")
+        return ""
 
     @Slot(str)
     @_writable
@@ -554,6 +569,13 @@ class LibraryController(QObject):
         self._lib.conn.execute("DELETE FROM tag_ignore WHERE name = ?", (name,))
         self._lib.conn.commit()
         self.ignoreChanged.emit()
+        self.notify(f"Folders called “{name}” can become tags again")
+
+    @Slot(str)
+    @Slot(str, bool)
+    def notify(self, text: str, ok: bool = True) -> None:
+        """A toast: what was just saved (or, ok=False, why it was not)."""
+        self.notice.emit(text, ok)
 
     # ----------------------------------------------------------- search
 
@@ -698,6 +720,139 @@ class LibraryController(QObject):
 
     # ----------------------------------------------------------- saved searches (smart albums)
 
+    # ----------------------------------------------------------- navigation
+
+    @Slot(result=str)
+    def filterState(self) -> str:
+        """The current search and filters, for Back / Forward."""
+        return self._filter.to_json()
+
+    @Slot(str)
+    def restoreFilter(self, state: str) -> None:
+        self._set_filter(BrowseFilter.from_json(state) if state else BrowseFilter())
+
+    def _get_filter_label(self) -> str:
+        return self._filter.describe()
+
+    filterLabel = Property(str, _get_filter_label, notify=changed)
+
+    @Slot("QVariantList", int, bool)
+    def openFiltered(self, tags: list, year: int, untagged: bool) -> None:
+        """Show exactly the photos a Progress row counts: e.g. 2019's untagged photos."""
+        self._set_filter(BrowseFilter(sort=self._filter.sort, tags=tuple(str(t) for t in tags or []),
+                                      year=int(year) or None, untagged=bool(untagged)))
+
+    @Slot(str, result=int)
+    def firstIndexOfMonth(self, month: str) -> int:
+        """Index of the first item taken in ``month`` ("2019-10"), or -1."""
+        for n, it in enumerate(self._items):
+            if (it.taken_at or "").startswith(month):
+                return n
+        return -1
+
+    _SECTIONS = [
+        ("timeline", "Timeline", "Every photo and video, newest first"),
+        ("albums", "Albums", "Events, people, places and other albums"),
+        ("people", "People", "Albums of people"),
+        ("places", "Places", "Albums of places"),
+        ("videos", "Videos", "Only videos"),
+        ("progress", "Progress", "How much is tagged, by year, source and album"),
+        ("prints", "Print queue", "Photos picked for the lab"),
+        ("import", "Import from Inbox", "Bring new photos into the library"),
+        ("tags", "Manage tags", "Rename, merge, change kind or delete tags"),
+        ("backup", "Backup", "Drives: sync, verify, rename"),
+        ("settings", "Settings", "Inbox and print folders, ignored folder names, folder-name rules"),
+    ]
+    _ACTIONS = [
+        ("untagged", "Untagged photos", "Everything without a tag of its own"),
+        ("switch", "Switch library", "Back to the list of libraries"),
+        ("shortcuts", "Keyboard shortcuts", "Every key the app knows"),
+    ]
+
+    @Slot(str, result="QVariantList")
+    def goToTargets(self, text: str) -> list:
+        """Places for the Go to box (Ctrl+K): pages, albums, years, months, smart albums, actions.
+        Names starting with the text come first, then names containing it."""
+        conn = self._lib.conn
+        q = " ".join(text.split()).casefold()
+        out: list[dict] = []
+
+        def add(kind: str, key: str, label: str, detail: str) -> None:
+            out.append({"kind": kind, "key": key, "label": label, "detail": detail})
+
+        for key, label, detail in self._SECTIONS:
+            add("section", key, label, detail)
+        for key, label, detail in self._ACTIONS:
+            add("action", key, label, detail)
+        for s in saved.list_all(conn):
+            add("smart", str(s.id), s.name, "Smart album · " + s.filter.describe())
+        for a in tagging.list_albums(conn):
+            add("album", a.name, a.name, f"{tagging.KIND_LABELS.get(a.kind, a.kind)} · {_items(a.count)}"
+                + (f" · {a.span}" if a.span else ""))
+        months = conn.execute(
+            f"SELECT substr(taken_at, 1, 7) AS m, COUNT(*) FROM items i WHERE {tagging._VISIBLE} "
+            "AND taken_at IS NOT NULL GROUP BY m ORDER BY m DESC").fetchall()
+        years: dict[str, int] = {}
+        for m, n in months:
+            years[m[:4]] = years.get(m[:4], 0) + n
+        for y, n in years.items():
+            add("year", y, y, f"Year · {_items(n)}")
+        names = ("January", "February", "March", "April", "May", "June", "July", "August",
+                 "September", "October", "November", "December")
+        for m, n in months:
+            month = names[int(m[5:7]) - 1]
+            add("month", m, f"{month} {m[:4]}", f"Month · {_items(n)} · also “{month[:3]} {m[:4]}”, {m}")
+        if not q:
+            return [o for o in out if o["kind"] in ("section", "action", "smart")] + \
+                   [o for o in out if o["kind"] == "album"][:8]
+
+        def words(o: dict) -> str:
+            extra = o["key"] if o["kind"] == "month" else ""
+            short = (o["label"][:3] + o["label"][o["label"].find(" "):]) if o["kind"] == "month" else ""
+            return " ".join((o["label"], extra, short)).casefold()
+
+        starts = [o for o in out if any(w.startswith(q) for w in [words(o)] + words(o).split())]
+        contains = [o for o in out if o not in starts and q in words(o)]
+        if not starts and not contains:  # every word somewhere: "oct 19", "diwali pune"
+            parts = q.split()
+            contains = [o for o in out if all(p in words(o) for p in parts)]
+        return (starts + contains)[:30]
+
+    # ----------------------------------------------------------- the Progress page
+
+    @Slot(result="QVariantMap")
+    def scorecard(self) -> dict:
+        card = stats.scorecard(self._lib.conn)
+        for a in card["albums"]:
+            a["kindLabel"] = tagging.KIND_LABELS.get(a["kind"], a["kind"])
+        return card
+
+    # ----------------------------------------------------------- folder-name rules
+
+    def _get_tag_rules(self) -> list:
+        return [{"name": n, "tag": t} for n, t in tagging.list_rules(self._lib.conn)]
+
+    tagRules = Property("QVariantList", _get_tag_rules, notify=tagsChanged)
+
+    @Slot(str, str, result=str)
+    @_writable
+    def addTagRule(self, name: str, tag: str) -> str:
+        if not tagging.clean_name(name) or not tagging.clean_name(tag):
+            return "Give both names."
+        if tagging.clean_name(name).casefold() == tagging.clean_name(tag).casefold():
+            return "The two names are the same."
+        tagging.add_rule(self._lib.conn, name, tag)
+        self.tagsChanged.emit()
+        self.notify(f"Rule saved: folders called “{tagging.clean_name(name)}” become “{tagging.clean_name(tag)}”")
+        return ""
+
+    @Slot(str)
+    @_writable
+    def removeTagRule(self, name: str) -> None:
+        tagging.remove_rule(self._lib.conn, name)
+        self.tagsChanged.emit()
+        self.notify(f"Rule removed: folders called “{name}” keep their own name")
+
     def _get_saved(self) -> list:
         return [{"id": s.id, "name": s.name, "description": s.filter.describe()}
                 for s in saved.list_all(self._lib.conn)]
@@ -718,6 +873,7 @@ class LibraryController(QObject):
             return False
         self.savedChanged.emit()
         self.changed.emit()
+        self.notify(f"Saved the smart album “{' '.join(name.split())}”. It is in the sidebar")
         return True
 
     @Slot(int)
@@ -737,12 +893,16 @@ class LibraryController(QObject):
         except ValueError:
             return False
         self.savedChanged.emit()
+        self.notify(f"Smart album renamed to “{' '.join(name.split())}”")
         return True
 
     @Slot(int)
     @_writable
     def deleteSavedSearch(self, search_id: int) -> None:
+        old = saved.get(self._lib.conn, search_id)
         saved.delete(self._lib.conn, search_id)
+        if old:
+            self.notify(f"Deleted the smart album “{old.name}”. No photos were changed")
         if self._active_saved == search_id:
             self._active_saved = -1
         self.savedChanged.emit()
@@ -761,7 +921,24 @@ class LibraryController(QObject):
             return
         item_id = self._items[index].id
         self._selected ^= {item_id}
+        self._anchor = item_id  # where a Shift+click range starts
         self._timeline.refresh_items({index})
+        self.selectionChanged.emit()
+
+    @Slot(int)
+    def extendSelection(self, index: int) -> None:
+        """Shift+click: select everything from the last clicked item to this one (a day, a trip)."""
+        if not 0 <= index < len(self._items):
+            return
+        start = self._index_by_id.get(getattr(self, "_anchor", -1), -1)
+        if start < 0:
+            self.toggleSelected(index)
+            return
+        lo, hi = sorted((start, index))
+        rng = set(range(lo, hi + 1))
+        self._selected |= {self._items[i].id for i in rng}
+        self._anchor = self._items[index].id
+        self._timeline.refresh_items(rng)
         self.selectionChanged.emit()
 
     @Slot()
@@ -867,6 +1044,22 @@ class LibraryController(QObject):
 
     tagNames = Property("QVariantList", _get_tag_names, notify=tagsChanged)
 
+    def _get_album_names(self) -> list:
+        return tagging.album_names(self._lib.conn)
+
+    albumNames = Property("QVariantList", _get_album_names, notify=tagsChanged)
+
+    def _search_follows(self, old: str, new: str | None) -> bool:
+        """A tag in the search (or the open album) was renamed, merged (``new``) or deleted (None).
+        True if the search changed."""
+        if not any(t.casefold() == old.casefold() for t in self._filter.tags):
+            return False
+        tags = [new if t.casefold() == old.casefold() else t for t in self._filter.tags]
+        self._filter = self._filter.with_(tags=tuple(dict.fromkeys(t for t in tags if t)))
+        if new:
+            self.tagRenamed.emit(old, new)
+        return True
+
     def _get_merge_suggestions(self) -> list:
         return tagging.library_merge_suggestions(self._lib.conn)
 
@@ -875,24 +1068,43 @@ class LibraryController(QObject):
     @Slot(int, str, result=bool)
     @_writable
     def renameTag(self, tag_id: int, name: str) -> bool:
+        conn = self._lib.conn
+        old = conn.execute("SELECT name FROM tags WHERE id = ?", (tag_id,)).fetchone()
         try:
-            tagging.rename_tag(self._lib.conn, tag_id, name)
+            kept = tagging.rename_tag(conn, tag_id, name)
         except ValueError:
             return False
+        new = conn.execute("SELECT name FROM tags WHERE id = ?", (kept,)).fetchone()
+        if old and new and old[0] != new[0]:
+            saved.rename_tag(conn, old[0], new[0])
+            tagging.add_rule(conn, old[0], new[0])  # future folders called that get the new name
+            self._search_follows(old[0], new[0])
+            if kept != tag_id:
+                self.notify(f"Merged “{old[0]}” into “{new[0]}”")
+            elif old[0].casefold() == new[0].casefold():
+                self.notify(f"Renamed “{old[0]}” to “{new[0]}”")
+            else:
+                self.notify(f"Renamed “{old[0]}” to “{new[0]}”. Future folders called “{old[0]}” get it too")
         self._after_tag_edit()
         return True
 
     @Slot(int, str)
     @_writable
     def setTagKind(self, tag_id: int, kind: str) -> None:
+        row = self._lib.conn.execute("SELECT name, kind FROM tags WHERE id = ?", (tag_id,)).fetchone()
         tagging.set_kind(self._lib.conn, tag_id, kind)
         self._reload_tags()
+        if row and row[1] != kind:
+            self.notify(f"“{row[0]}” is now {_KIND_PHRASES.get(kind, kind)}")
 
     @Slot(int)
     @_writable
     def deleteTag(self, tag_id: int) -> None:
+        old = self._lib.conn.execute("SELECT name FROM tags WHERE id = ?", (tag_id,)).fetchone()
         tagging.delete_tag(self._lib.conn, tag_id)
-        self._after_tag_edit()
+        self._after_tag_edit(bool(old) and self._search_follows(old[0], None))
+        if old:
+            self.notify(f"Deleted the tag “{old[0]}”. Its photos are untouched")
 
     @Slot("QVariantList", str)
     @_writable
@@ -902,13 +1114,18 @@ class LibraryController(QObject):
         target_row = conn.execute("SELECT id FROM tags WHERE name = ?", (target,)).fetchone()
         if not target_row:
             return
-        ids = [r[0] for n in names if (r := conn.execute("SELECT id FROM tags WHERE name = ?", (str(n),)).fetchone())]
-        tagging.merge_tags(conn, ids, target_row[0])
-        # the search may name a tag that no longer exists
-        if any(t.casefold() != target.casefold() and t in names for t in self._filter.tags):
-            self._filter = self._filter.with_(tags=tuple(dict.fromkeys(
-                target if t in names else t for t in self._filter.tags)))
+        rows = [r for n in names if (r := conn.execute("SELECT id, name FROM tags WHERE name = ?", (str(n),)).fetchone())]
+        tagging.merge_tags(conn, [r[0] for r in rows], target_row[0])
+        stored = conn.execute("SELECT name FROM tags WHERE id = ?", (target_row[0],)).fetchone()[0]
+        for _id, name in rows:  # the search may name a tag that no longer exists
+            if name.casefold() != stored.casefold():
+                saved.rename_tag(conn, name, stored)
+                tagging.add_rule(conn, name, stored)
+                self._search_follows(name, stored)
         self._after_tag_edit()
+        others = [n for _i, n in rows if n.casefold() != stored.casefold()]
+        if others:
+            self.notify(f"Merged {', '.join('“' + n + '”' for n in others)} into “{stored}”")
 
     # ----------------------------------------------------------- items
 

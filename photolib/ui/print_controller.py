@@ -251,6 +251,10 @@ class PrintController(QObject):
     @Slot(str, result=str)
     def setPrintFolder(self, location: str) -> str:
         """Choose the export folder (a path or file: URL); "" = back to the default. Returns an error."""
+        if self._lib.is_backup_copy:
+            return "This is a backup copy: view only."
+        if self._busy:
+            return "An export is running. Change the print folder when it has finished."
         path = QUrl(location).toLocalFile() if location.startswith("file:") else location
         if path:
             p = Path(path)

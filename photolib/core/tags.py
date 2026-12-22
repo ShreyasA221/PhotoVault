@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from photolib.core.config import STRUCTURAL_DIRS
 from photolib.core.dates import _MONTH_ALT
@@ -41,15 +41,18 @@ def _is_structural(name: str) -> bool:
     return name.casefold() in STRUCTURAL_DIRS or bool(_DCF_RE.match(name))
 
 
-def folder_tags(parts: Sequence[str], ignore: Iterable[str]) -> list[str]:
-    """Tags for a file from the folder names on its relative path."""
+def folder_tags(parts: Sequence[str], ignore: Iterable[str], rules: Mapping[str, str] | None = None) -> list[str]:
+    """Tags for a file from the folder names on its relative path. ``rules`` (casefolded name ->
+    tag) are the user's folder-name rules: "Diwali pics" -> "Diwali"."""
     ignored = {i.casefold() for i in ignore}
+    rules = rules or {}
     tags: list[str] = []
     seen: set[str] = set()
     for part in parts:
         if part.casefold() in ignored or _is_structural(part):
             continue
         tag = clean_folder_name(part)
+        tag = rules.get(tag.casefold(), rules.get(part.casefold(), tag))
         key = tag.casefold()
         if not tag or tag.isdigit() or key in ignored or key in seen:
             continue

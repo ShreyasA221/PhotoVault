@@ -115,6 +115,16 @@ def test_dump_path_setting(empty: LibraryController, cfg: ImportConfig, tmp_path
     assert "Nothing to import" in ic.message
 
 
+def test_inbox_cannot_change_while_an_import_is_open(empty: LibraryController, cfg: ImportConfig, tmp_path: Path) -> None:
+    ic = ImportController(empty, cfg)
+    before = ic.dumpPath
+    _scan(ic)  # the review on screen was planned from this Inbox
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    assert "Finish or cancel" in ic.setDumpPath(str(other))
+    assert ic.dumpPath == before
+
+
 def test_switch_library_starts_the_picker(qapp, tmp_path: Path) -> None:  # noqa: F811
     a = AppSettings(tmp_path, QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     assert not a.switch_requested

@@ -120,17 +120,16 @@ def pick_library(collection) -> Path | None:
 def find_collection(given: Path | None) -> Path | None:
     """The PhotosLibrary folder: --collection, else the built app's own folder, else (running
     from source) the one chosen before, else ask once."""
-    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QFileDialog
 
-    from photolib.ui.collection import SETTINGS_KEY, program_collection
+    from photolib.ui.collection import SETTINGS_KEY, program_collection, settings_store
 
     if given:
         return given.resolve()
     built = program_collection()
     if built:
         return built
-    settings = QSettings()
+    settings = settings_store()  # PhotosLibrary.ini in the source checkout (git-ignored)
     known = settings.value(SETTINGS_KEY)
     if known and Path(str(known)).is_dir():
         return Path(str(known))
@@ -138,6 +137,7 @@ def find_collection(given: Path | None) -> Path | None:
     if not chosen:
         return None
     settings.setValue(SETTINGS_KEY, chosen)
+    settings.sync()
     return Path(chosen)
 
 
@@ -158,8 +158,12 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtQuickControls2 import QQuickStyle
     from PySide6.QtWidgets import QApplication
 
-    from photolib.ui.collection import Collection
+    from photolib.ui.collection import Collection, program_folder
 
+    # Qt keeps compiled QML in the user's AppData by default: keep it with the program instead.
+    # (Set for this process only; nothing is written to the user's environment.)
+    cache = program_folder() / ("_app" if getattr(sys, "frozen", False) else "") / ".qmlcache"
+    os.environ.setdefault("QML_DISK_CACHE_PATH", str(cache))
     QQuickStyle.setStyle("FluentWinUI3")
     app = QApplication(sys.argv[:1])
     app.setOrganizationName("PhotoLibrary")

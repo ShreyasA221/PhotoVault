@@ -142,10 +142,17 @@ def test_drive_copy_opens_view_only(synced) -> None:
         assert copy.is_backup_copy
         c = LibraryController(copy)
         assert c.readOnly and c.count == LibraryController(lib).count
-        notices: list[str] = []
-        c.printNotice.connect(notices.append)
+        notices: list[tuple[str, bool]] = []
+        c.notice.connect(lambda text, ok: notices.append((text, ok)))
         c.selectAll()  # selecting and browsing work
-        assert c.tagSelection(["Nope"], "people") == [] and notices  # changes are refused
+        assert c.tagSelection(["Nope"], "people") == []  # changes are refused, as a warning (no ✓)
+        assert notices and notices[-1][1] is False and "view only" in notices[-1][0]
+        # settings can't be changed on the drive either
+        from photolib.ui.import_controller import ImportController
+        from photolib.ui.print_controller import PrintController
+        assert "view only" in ImportController(c).setDumpPath(str(_drive_root))
+        assert "view only" in PrintController(c).setPrintFolder("")
+        assert copy.setting("print_dir") is None
         c.toggleMonth(0)  # folding works, it just isn't saved
         with pytest.raises(sqlite3.OperationalError):
             copy.conn.execute("INSERT INTO tags(name) VALUES ('x')")
@@ -204,3 +211,21 @@ def test_picker_shows_photo_and_video_counts_and_sizes(qapp, tmp_path: Path, sto
     (row,) = picker.libraries
     assert (row["photos"], row["videos"]) == ("2", "1")  # the RAW + JPG pair is one photo
     assert row["photoSize"] == "23.8 MB" and row["videoSize"] == "50.0 MB"
+
+
+def test_app_settings_live_in_the_collection_folder(qapp, tmp_path: Path) -> None:
+    """No registry: the last-opened library is in PhotosLibrary.ini beside the libraries, by
+    folder name, so the whole folder can be copied or moved to another drive letter."""
+    col = tmp_path / "PhotosLibrary"
+    col.mkdir()
+    picker = PickerController(Collection(col))  # the default store
+    picker.create("Home")
+    picker.create("Prajakta Mobile")
+    assert picker.open(str(col / "Prajakta Mobile")) == ""
+    text = (col / "PhotosLibrary.ini").read_text(encoding="utf-8")
+    assert "last_library=Prajakta Mobile" in text and str(tmp_path) not in text
+    moved = tmp_path / "moved" / "PhotosLibrary"
+    moved.parent.mkdir()
+    col.rename(moved)
+    again = PickerController(Collection(moved))
+    assert [r["last"] for r in again.libraries] == [False, True]

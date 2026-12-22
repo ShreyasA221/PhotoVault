@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
-from photolib.core import review, thumbs
+from photolib.core import review, tagging, thumbs
 from photolib.core.backup import human_size
 from photolib.core.config import APP_DIR, DUPLICATES_DIR, PHOTO_EXTS, RAW_EXTS, VIDEO_EXTS, ImportConfig
 from photolib.core.db import Library
@@ -146,13 +146,19 @@ class ImportController(QObject):
 
     @Slot(str, result=str)
     def setDumpPath(self, location: str) -> str:
+        """Choose the Inbox folder. Returns "" when saved, else what is wrong."""
+        if self._lib.is_backup_copy:
+            return "This is a backup copy: view only."
+        if self._get_busy() or self._step == "review":
+            # the import on screen was planned from the current Inbox: finish or cancel it first
+            return "An import is open. Finish or cancel it, then change the Inbox folder."
         path = QUrl(location).toLocalFile() if location.startswith("file:") else location
         if not path:
             return "Choose a folder."
         p = Path(path).resolve()
         lib_dir = self._lib.library_dir.resolve()
         if p == lib_dir or lib_dir in p.parents or p in lib_dir.parents:
-            return "The dump folder cannot be the library folder or contain it."
+            return "The Inbox folder cannot be the library folder or contain it."
         self._lib.set_setting("dump_path", str(p))
         self._dump_changed()
         return ""
@@ -368,10 +374,15 @@ class ImportController(QObject):
         self._choices.set_on(name, on)
         self._reapply()
 
-    @Slot(str, str)
-    def renameTag(self, old: str, new: str) -> None:
+    @Slot(str, str, result=str)
+    def renameTag(self, old: str, new: str) -> str:
+        """Rename a proposed tag for this import. Returns "" when done, else what is wrong."""
+        new = " ".join(new.split())
+        if not new:
+            return "Give the tag a name."
         self._choices.rename(old, new)
         self._reapply()
+        return ""
 
     @Slot(str, str)
     def setTagKind(self, name: str, kind: str) -> None:
@@ -404,6 +415,10 @@ class ImportController(QObject):
         if self._step != "review" or self._plan is None or self._get_busy():
             return
         plan, root, cfg = self._plan, self._lib.root, self._cfg
+        # Renames and merges made in this review become folder-name rules: the next import
+        # from a "Diwali pics" folder makes "Diwali" without asking again (Settings lists them).
+        for name, tag in self._choices.rules():
+            tagging.add_rule(self._lib.conn, name, tag)
         self._stop.clear()
         self._done, self._total, self._current = 0, len(plan.items) + len(plan.duplicates), ""
         self._stage = ""

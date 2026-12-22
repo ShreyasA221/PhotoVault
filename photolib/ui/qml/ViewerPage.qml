@@ -11,6 +11,8 @@ Rectangle {
     property bool showInfo: true
     readonly property bool isVideo: info.kind === "video"
     signal closed()
+    signal openAlbum(string name)       // a tag chip was clicked
+    signal showInTimeline(int itemId)   // "Show in timeline"
 
     color: Theme.viewerBg
     focus: true
@@ -227,6 +229,8 @@ Rectangle {
                                         text: modelData
                                         fontSize: 13
                                         removable: true
+                                        clickable: true
+                                        onClicked: viewer.openAlbum(modelData)
                                         onRemoved: { var id = viewer.info.id; library.removeTagFromItem(viewer.index, modelData); viewer.afterEdit(id) }
                                     }
                                 }
@@ -290,7 +294,18 @@ Rectangle {
                             Layout.margins: 20
                             Layout.topMargin: 16
                             spacing: 10
-                            Label { text: "Details"; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.textMuted }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label { text: "Details"; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.textMuted; Layout.fillWidth: true }
+                                FlatButton {
+                                    objectName: "showInTimeline"
+                                    implicitHeight: 26
+                                    fontSize: 12
+                                    text: "Show in timeline"
+                                    tip: "This photo among everything taken around then"
+                                    onClicked: viewer.showInTimeline(viewer.info.id)
+                                }
+                            }
                             GridLayout {
                                 Layout.fillWidth: true
                                 columns: 2

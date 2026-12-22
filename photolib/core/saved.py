@@ -57,3 +57,13 @@ def rename(conn: sqlite3.Connection, search_id: int, name: str) -> None:
 def delete(conn: sqlite3.Connection, search_id: int) -> None:
     conn.execute("DELETE FROM saved_searches WHERE id = ?", (search_id,))
     conn.commit()
+
+
+def rename_tag(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """A tag was renamed or merged into another: smart albums that use it follow."""
+    for s in list_all(conn):
+        if any(t.casefold() == old.casefold() for t in s.filter.tags):
+            tags = tuple(dict.fromkeys(new if t.casefold() == old.casefold() else t for t in s.filter.tags))
+            conn.execute("UPDATE saved_searches SET query_json = ? WHERE id = ?",
+                         (s.filter.with_(tags=tags).to_json(), s.id))
+    conn.commit()

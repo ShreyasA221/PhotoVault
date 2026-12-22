@@ -143,12 +143,14 @@ class TagReview:
     excluded: set[str] = field(default_factory=set)           # names not applied
     kinds: dict[str, str] = field(default_factory=dict)       # kind for a new tag
     shifts: dict[str, Shift] = field(default_factory=dict)    # dump folder -> clock shift
+    labels: dict[str, str] = field(default_factory=dict)      # renamed folder tag as first shown
 
     def rename(self, old: str, new: str) -> None:
         new = new.strip()
         if not new or new == old:
             return
         old_cf = old.casefold()
+        self.labels.setdefault(old_cf, old)
         for k, v in list(self.renames.items()):
             if v.casefold() == old_cf:
                 self.renames[k] = new
@@ -159,6 +161,10 @@ class TagReview:
             self.excluded.add(new.casefold())
         if old_cf in self.kinds and new.casefold() not in self.kinds:
             self.kinds[new.casefold()] = self.kinds.pop(old_cf)
+
+    def rules(self) -> list[tuple[str, str]]:
+        """The renames as folder-name rules for future imports: (folder tag, new name)."""
+        return [(self.labels.get(k, k), v) for k, v in self.renames.items() if k != v.casefold()]
 
     def set_on(self, name: str, on: bool) -> None:
         (self.excluded.discard if on else self.excluded.add)(name.casefold())
@@ -211,14 +217,15 @@ def apply_review(plan: ImportPlan, lib: Library | None, ignore: list[str], choic
 
     # Tags: from the folder names, with the duplicates' tags joining their kept copy.
     renamed = lambda t: choices.renames.get(t.casefold(), t)  # noqa: E731
+    rules = lib.tag_rules() if lib else {}
     folders: dict[str, set[str]] = {}
     for item in plan.items:
-        own = folder_tags(item.file.folder_parts, ignore)
+        own = folder_tags(item.file.folder_parts, ignore, rules)
         for t in own:
             folders.setdefault(renamed(t).casefold(), set()).add(_folder_key(item))
         item.tags = _dedupe([renamed(t) for t in own])
     for dup in plan.duplicates:
-        own = folder_tags(dup.file.folder_parts, ignore)
+        own = folder_tags(dup.file.folder_parts, ignore, rules)
         for t in own:
             folders.setdefault(renamed(t).casefold(), set()).add(_folder_key(dup))  # type: ignore[arg-type]
         dup.tags = _dedupe([renamed(t) for t in own])

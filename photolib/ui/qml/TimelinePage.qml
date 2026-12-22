@@ -8,6 +8,7 @@ Item {
     property string heading: "Timeline"
     property bool smartAlbumHint: false
     property string backLabel: ""  // inside an album: "Albums" / "People" / "Places"
+    property bool inAlbum: false  // an album is open: it is already saved, no "Save as smart album"
     signal back()
     signal open(int index)
     signal addTags()
@@ -165,7 +166,7 @@ Item {
 
                 FlatButton {
                     id: saveButton
-                    visible: library.isSearch && library.activeSavedSearch < 0 && page.backLabel === ""
+                    visible: library.isSearch && library.activeSavedSearch < 0 && !page.inAlbum
                     variant: "accent"
                     text: "Save as smart album"
                     onClicked: savePopup.open()
@@ -360,11 +361,24 @@ Item {
                                         library.selectedCount  // re-evaluate when the selection changes
                                         return row.rowType === "header" && library.monthSelected(row.index)
                                     }
-                                    visible: header.hovered || all
+                                    objectName: "selectMonth"
                                     implicitHeight: 28
+                                    opacity: header.hovered || all ? 1 : 0.55
                                     text: all ? "Unselect month" : "Select month"
-                                    tip: "Select every item in " + row.title
+                                    tip: "Select every item in " + row.title + " (Shift+click a photo to select a range)"
                                     onClicked: library.selectMonth(row.index)
+                                }
+                                FlatButton {
+                                    objectName: "tagMonth"
+                                    implicitHeight: 28
+                                    opacity: header.hovered ? 1 : 0.55
+                                    text: "Tag month…"
+                                    tip: "Select every item in " + row.title + " and tag them"
+                                    visible: !library.readOnly
+                                    onClicked: {
+                                        if (!selectMonth.all) library.selectMonth(row.index)
+                                        page.addTags()
+                                    }
                                 }
                             }
                         }
@@ -383,6 +397,7 @@ Item {
                                     size: grid.tileSize
                                     onOpen: (index) => page.open(index)
                                     onToggle: (index) => library.toggleSelected(index)
+                                    onExtend: (index) => library.extendSelection(index)
                                     onHover: (index, on) => {
                                         if (on) page.hoverIndex = index
                                         else if (page.hoverIndex === index) page.hoverIndex = -1

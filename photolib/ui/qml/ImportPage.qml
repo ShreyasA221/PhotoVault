@@ -7,6 +7,17 @@ import "Icons.js" as Icons
 // Import from the dump folder (CLAUDE.md §5, mockup "Import review"): Scan -> Review -> Move.
 Item {
     id: page
+    RenamePopup {
+        id: reviewRename
+        objectName: "reviewRename"
+        property string oldName: ""
+        hint: "For this import. The new name is remembered as a folder-name rule for future imports."
+        saver: function (t) {
+            var err = importer.renameTag(oldName, t)
+            if (err === "") library.notify("Renamed “" + oldName + "” to “" + t.trim() + "”")
+            return err
+        }
+    }
     signal showTimeline()
     property var dismissed: []   // clock suggestions the user chose to leave as they are
     property string dumpError: ""
@@ -143,7 +154,7 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
-                            Label { text: "Dump folder"; font.pixelSize: 12; color: Theme.textDim }
+                            Label { text: "Inbox folder"; font.pixelSize: 12; color: Theme.textDim }
                             Label { Layout.fillWidth: true; text: importer.dumpPath; font.pixelSize: 15; elide: Text.ElideMiddle }
                             Label {
                                 text: importer.dumpEntries === 0 ? "No photos or videos waiting"
@@ -287,7 +298,6 @@ Item {
                                             Label {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 width: parent.width
-                                                visible: !nameEdit.visible
                                                 text: tagRow.name
                                                 font.weight: Font.DemiBold
                                                 color: tagRow.on ? Theme.text : Theme.textDim
@@ -295,18 +305,8 @@ Item {
                                                 MouseArea {
                                                     anchors.fill: parent
                                                     cursorShape: Qt.IBeamCursor
-                                                    onClicked: { nameEdit.text = tagRow.name; nameEdit.visible = true; nameEdit.forceActiveFocus(); nameEdit.selectAll() }
+                                                    onClicked: { reviewRename.oldName = tagRow.name; reviewRename.title = "Rename “" + tagRow.name + "”"; reviewRename.openFor(tagRow.name) }
                                                 }
-                                            }
-                                            TextField {
-                                                id: nameEdit
-                                                anchors.fill: parent
-                                                visible: false
-                                                font.pixelSize: 13
-                                                Accessible.name: "New name for " + tagRow.name
-                                                onAccepted: { visible = false; importer.renameTag(tagRow.name, text) }
-                                                Keys.onEscapePressed: visible = false
-                                                onActiveFocusChanged: if (!activeFocus) visible = false
                                             }
                                         }
                                         Item {
@@ -320,7 +320,7 @@ Item {
                                                 valueRole: "key"
                                                 font.pixelSize: 12
                                                 currentIndex: library.tagKinds.findIndex(k => k.key === tagRow.kind)
-                                                onActivated: importer.setTagKind(tagRow.name, currentValue)
+                                                onActivated: { importer.setTagKind(tagRow.name, currentValue); library.notify("“" + tagRow.name + "” will be " + ({ event: "an event", people: "a person", place: "a place" }[currentValue] || "an other tag")) }
                                                 Accessible.name: "Kind of " + tagRow.name
                                             }
                                             Label {
@@ -413,14 +413,17 @@ Item {
                                             onRemoved: library.removeIgnore(modelData)
                                         }
                                     }
-                                    TextField {
-                                        width: 130
-                                        height: 26
-                                        font.pixelSize: 12
-                                        placeholderText: "+ Add"
-                                        Accessible.name: "Add a folder name to ignore"
-                                        onAccepted: { library.addIgnore(text); text = "" }
-                                    }
+                                }
+                                SaveField {
+                                    objectName: "reviewIgnoreField"
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 4
+                                    fieldWidth: 150
+                                    placeholderText: "Folder name"
+                                    buttonText: "Add"
+                                    savedText: "Added"
+                                    clearAfterSave: true
+                                    saver: function (t) { return library.addIgnore(t) }
                                 }
                             }
                         }
@@ -711,7 +714,7 @@ Item {
                         { label: "Files found", value: resultDialog.r.found },
                         { label: "Imported into the library", value: resultDialog.r.imported,
                           note: (resultDialog.r.photos || 0) + " photos, " + (resultDialog.r.videos || 0) + " videos" },
-                        { label: "Duplicates set aside", value: resultDialog.r.duplicates, note: "in _Dump\\_duplicates" },
+                        { label: "Duplicates set aside", value: resultDialog.r.duplicates, note: "in Inbox\\Duplicates" },
                         { label: "Left in the dump", value: resultDialog.r.left, warn: resultDialog.r.left > 0 && !resultDialog.r.paused },
                         { label: "Skipped (not photos or videos)", value: resultDialog.r.skipped },
                         { label: "Undated (in Library\\Undated)", value: resultDialog.r.undated },

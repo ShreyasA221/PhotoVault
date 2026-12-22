@@ -53,15 +53,28 @@ def _with_raws(conn: sqlite3.Connection, item_ids: Iterable[int]) -> list[int]:
     return list(dict.fromkeys(ids + raws))
 
 
-def _ensure(conn: sqlite3.Connection, name: str, kind: str) -> tuple[int, str]:
+def ensure_tag(conn: sqlite3.Connection, name: str, kind: str) -> tuple[int, str]:
+    """The tag called ``name`` (any case), made if needed. Returns (id, name as stored).
+
+    Tagging someone as a Person (or a Place, an Event) makes the tag that kind even if it already
+    existed, e.g. from a folder name. "Other" never changes a kind, and neither does "source": an
+    existing tag is never turned into a source tag (it may be the user's own "Camera" album).
+    Source tags (WhatsApp, Camera, ...) stay sources."""
     row = conn.execute("SELECT id, name, kind FROM tags WHERE name = ?", (name,)).fetchone()
     if row:
-        # Tagging someone as a Person (or a Place, an Event) makes the tag that kind even if it
-        # already existed, e.g. from a folder name. "Other" never downgrades; sources stay sources.
-        if kind != "other" and row[2] not in (kind, "source"):
+        if kind not in ("other", "source") and row[2] not in (kind, "source"):
             conn.execute("UPDATE tags SET kind = ? WHERE id = ?", (kind, row[0]))
         return row[0], row[1]
     return conn.execute("INSERT INTO tags(name, kind) VALUES (?, ?)", (name, kind)).lastrowid, name
+
+
+def prune_unused(conn: sqlite3.Connection, tag_ids: Iterable[int]) -> None:
+    """Forget plain ("other") tags no item carries any more, so no empty album is left behind.
+    A Person, Place or Event tag is kept even when empty: it keeps its kind for the next photo
+    tagged with it (and Manage tags can delete it)."""
+    conn.executemany(
+        "DELETE FROM tags WHERE id = ? AND kind = 'other' AND NOT EXISTS (SELECT 1 FROM item_tags WHERE tag_id = ?)",
+        [(t, t) for t in tag_ids])
 
 
 def add_tags(
@@ -79,9 +92,12 @@ def add_tags(
         if not name or name.casefold() in seen:
             continue
         seen.add(name.casefold())
-        tag_id, stored = _ensure(conn, name, kind)
+        tag_id, stored = ensure_tag(conn, name, kind)
+        # Tagged by hand: if an import had already put this tag on the item (folder name), it
+        # becomes the user's own, so undoing that import no longer takes it away.
         conn.executemany(
-            "INSERT OR IGNORE INTO item_tags(item_id, tag_id, source) VALUES (?, ?, 'manual')",
+            "INSERT INTO item_tags(item_id, tag_id, source) VALUES (?, ?, 'manual') "
+            "ON CONFLICT(item_id, tag_id) DO UPDATE SET source = 'manual', import_id = NULL",
             [(i, tag_id) for i in targets],
         )
         added.append(stored)
@@ -92,6 +108,7 @@ def add_tags(
 def remove_tag(conn: sqlite3.Connection, item_ids: Sequence[int], tag_id: int) -> None:
     targets = _with_raws(conn, item_ids)
     conn.executemany("DELETE FROM item_tags WHERE item_id = ? AND tag_id = ?", [(i, tag_id) for i in targets])
+    prune_unused(conn, [tag_id])
     conn.commit()
 
 
@@ -239,6 +256,13 @@ class TagRow:
     count: int
 
 
+def album_names(conn: sqlite3.Connection) -> list[str]:
+    """Tags a photo can be added to by hand (not the automatic source tags), most used first."""
+    return [r[0] for r in conn.execute(
+        """SELECT t.name FROM tags t LEFT JOIN item_tags it ON it.tag_id = t.id WHERE t.kind <> 'source'
+           GROUP BY t.id ORDER BY COUNT(it.item_id) DESC, t.name COLLATE NOCASE""")]
+
+
 def list_tags(conn: sqlite3.Connection) -> list[TagRow]:
     """Every tag, with how many (visible) items carry it, by name. For the Manage tags screen."""
     return [
@@ -250,3 +274,32 @@ def list_tags(conn: sqlite3.Connection) -> list[TagRow]:
                 GROUP BY t.id ORDER BY t.name COLLATE NOCASE"""
         )
     ]
+
+
+# ====================================================================== folder-name rules
+
+
+def list_rules(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(folder tag name, tag it becomes), by name."""
+    return list(conn.execute("SELECT name, tag FROM tag_rules ORDER BY name COLLATE NOCASE"))
+
+
+def add_rule(conn: sqlite3.Connection, name: str, tag: str) -> None:
+    """From now on a folder that would make the tag ``name`` makes ``tag`` instead. Rules that led
+    to ``name`` follow it, so a chain (a -> b, then b -> c) stays one step: a -> c, b -> c."""
+    name, tag = clean_name(name), clean_name(tag)
+    if not name or not tag:
+        return
+    if name.casefold() == tag.casefold():
+        # renamed back (or only its case changed): no rule needed for itself
+        conn.execute("DELETE FROM tag_rules WHERE name = ?", (name,))
+    else:
+        conn.execute("INSERT OR REPLACE INTO tag_rules(name, tag) VALUES (?, ?)", (name, tag))
+    conn.execute("UPDATE tag_rules SET tag = ? WHERE tag = ? COLLATE NOCASE", (tag, name))
+    conn.execute("DELETE FROM tag_rules WHERE name = tag COLLATE NOCASE")
+    conn.commit()
+
+
+def remove_rule(conn: sqlite3.Connection, name: str) -> None:
+    conn.execute("DELETE FROM tag_rules WHERE name = ?", (name,))
+    conn.commit()

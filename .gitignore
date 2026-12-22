@@ -9,3 +9,7 @@ dist/
 
 # test output written by setup.ps1
 setup-tests.log
+
+# app settings and the QML cache when running from source (kept with the program, never the registry)
+PhotosLibrary.ini
+.qmlcache/

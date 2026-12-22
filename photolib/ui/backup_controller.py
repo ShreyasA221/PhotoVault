@@ -150,12 +150,19 @@ class BackupController(QObject):
         self._lc.reload()  # "Stored on" lists the new drive
         return ""
 
-    @Slot(int, str)
-    def renameDrive(self, target_id: int, label: str) -> None:
-        if not label.strip():
-            return
+    @Slot(int, str, result=str)
+    def renameDrive(self, target_id: int, label: str) -> str:
+        """Returns "" when saved, else what is wrong."""
+        if self._lib.is_backup_copy:
+            return "This is a backup copy: view only."
+        label = " ".join(label.split())
+        if not label:
+            return "Give the drive a name."
+        if any(t.label.casefold() == label.casefold() and t.id != target_id for t in backup.list_targets(self._lib.conn)):
+            return f"Another drive is already called {label}."
         backup.rename_target(self._lib.conn, target_id, label)
         self.drivesChanged.emit()
+        return ""
 
     # ----------------------------------------------------------- sync / verify
 
@@ -271,7 +278,7 @@ def _sync_summary(label: str, r: backup.SyncResult) -> str:
     if r.adopted:
         parts.append(f"{r.adopted:,} already there")
     if r.removed:
-        parts.append(f"{r.removed:,} moved to _Removed")
+        parts.append(f"{r.removed:,} moved to Removed")
     text = f"{label}: " + ", ".join(parts) + "."
     if r.stopped:
         text += " Stopped; sync again to continue."

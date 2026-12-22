@@ -55,7 +55,8 @@ Supported extensions: photos `jpg jpeg heic heif png webp arw cr2 cr3 nef dng`; 
 PhotosLibrary\                     # the collection: the program plus one folder per library
   PhotosLibrary.exe                # the app (opens the library picker)
   photolib.exe                     # the command line
-  _app\                            # program files, exiftool, ffmpeg
+  PhotosLibrary.ini                # app-wide settings (last library opened)
+  _app\                            # program files, exiftool, ffmpeg, QML cache
   Home\                            # a library (a new library = a new folder)
     Inbox\                         # user drops folders here; the app empties it
       Duplicates\
@@ -154,7 +155,11 @@ Qt Quick / QML, `FluentWinUI3` style, dark theme, accent `#60cdff`. Font: Segoe 
 | **Albums** | Tabs All / Events / People / Places / Other; cards with a 3-photo cover, name, count, kind |
 | **Viewer** | Large photo or video, prev/next, a filmstrip, and an info panel: tags (+ add), details (date, date source, camera, size, original name), *Stored on* (laptop / Drive A / Drive B) |
 | **Import** | Steps Scan → Review → Move; summary counts; tag list with checkboxes, rename, merge suggestion; ignore list; camera-clock fix; *Move N files* |
-| **Backup / Settings** | Paths, drives, sync now, verify, ignore list |
+| **Backup** | Drives (add, rename), sync now, verify, progress and result |
+| **Settings** (own page, Ctrl+,) | Library name and folder, Switch library; Inbox and print folders; ignore list; folder-name rules |
+| **Saving** (every page) | Nothing saves on Enter alone or by leaving a box: each edit box has a Save / Add button (Enter presses it) and Cancel/Esc where it can be undone. After saving, a "✓ Saved" line appears beside it and a toast says what changed; a refused change shows why, in yellow, and keeps the text. Renames open a small box with Save / Cancel |
+| **Progress** | Scorecard: tagged/untagged overall, by year, by source, by album; every row opens exactly the photos it counts |
+| **Navigation** (every page) | Back/Forward (Alt+←/→, mouse side buttons) over pages, albums and searches; breadcrumb (`Home › People › Aai`); **Ctrl+K** Go to (pages, albums, years, months, smart albums, actions); Ctrl+1…9 pages; F1 shortcuts; viewer tags open their album, *Show in timeline* |
 
 Performance: the grid must scroll smoothly with 50,000+ items. Use `GridView` with a `QAbstractListModel` backed by SQLite, thumbnails loaded asynchronously through a `QQuickAsyncImageProvider`, and a thumbnail cache on disk.
 
@@ -183,6 +188,7 @@ Performance: the grid must scroll smoothly with 50,000+ items. Use `GridView` wi
 - `backup_files(target_id, item_id, sha1, copied_at, verified_at)`
 - `settings(key, value)`
 - `tag_ignore(name)`
+- `tag_rules(name, tag)`: folder-name rules ("Diwali pics" → "Diwali"), applied to folder tags at import. Made when a tag is renamed or merged (import review or Manage tags), listed and editable in Settings
 
 ---
 
@@ -270,6 +276,7 @@ Prints\
 
 ## Working conventions
 - Several libraries per computer (e.g. one per family member): each library is a folder in the `PhotosLibrary\` collection; its name is the folder name. Without `--library` the app shows the libraries of its collection (the built app's own folder; `--collection` when run from source) and remembers the last one opened. The sidebar's library button switches library in the same window. Everything about a library lives in its own database.
+- **Self-contained folder:** nothing is stored outside `PhotosLibrary\`: no registry entries (no default `QSettings()`), no environment variables, nothing in AppData. App-wide settings go in `PhotosLibrary.ini` beside the exe (by folder name, never an absolute path); everything else in the library's own database.
 - One program per library at a time: the app and every CLI command hold an OS lock on `.photoapp\library.lock` (released automatically if the process dies).
 - Files moved into `Photos\` lose the read-only flag (common on files from cards and CDs); files set aside in `Duplicates\` keep it.
 - Tests never use the real settings store: `tests/conftest.py` sends every `QSettings()` to a temp .ini.

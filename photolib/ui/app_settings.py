@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QObject, QSettings, Slot
+from PySide6.QtCore import QCoreApplication, QObject, Slot
 
 
 class AppSettings(QObject):
-    def __init__(self, current_root: Path, settings: QSettings | None = None, parent: QObject | None = None) -> None:
+    def __init__(self, current_root: Path, settings: object = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._current = Path(current_root)
-        self._settings = settings or QSettings()
         self.switch_requested = False
 
     @Slot()
